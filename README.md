@@ -1,4 +1,4 @@
-# Research Handoff 3.0 · 科研交接棒
+# Research Handoff 3.1 · 科研交接棒
 
 **简体中文** · [English](README.en.md)
 
@@ -54,7 +54,7 @@ $research-handoff 做科研深度交接。只是换个对话，请保留已定�
 核对我的修订、已完成的实验、还在运行的任务和下一步。给我新对话开场句。
 ```
 
-3.0 默认写入 `$CODEX_HOME/research-handoff-packets/<项目键>/<版本号>/`，不在科研仓库新建文件。项目键由项目根目录路径计算。未设置 `CODEX_HOME` 时使用 `~/.codex`。若需要写权限，只授权对应交接目录即可。写入失败时不会自动改写科研仓库。
+默认写入 `$CODEX_HOME/research-handoff-packets/<项目键>/<版本号>/`，不在科研仓库新建文件。项目键由项目根目录路径计算。未设置 `CODEX_HOME` 时使用 `~/.codex`。若需要写权限，只授权对应交接目录即可。写入失败时不会自动改写科研仓库。
 
 ### 2. 在同一个项目根目录新开对话
 
@@ -121,6 +121,19 @@ flowchart TD
 3. **保护已定路线。** 分开记录用户确认与 AI 提议。建议改道时要交代新增证据、额外工作量、算力、可能损失、能复用的成果和预期收益。用同一问题标识关联历次决定，发现 A → B → A 时提示核对依据，不替用户裁决。
 4. **按目标接手。** `resume` 聚焦 09 的进度和 01 的原始边界。复核与重审先用 `first` 读 01–03，给出初判，再看历史解释。原件或已有上下文仍可能透露旧判断。
 
+### 查清一项决定为什么仍然有效
+
+例如，用户暂缓第三轮训练，因为额外算力尚未获批。交接时保留原因、出处和重新讨论的条件。实验未获支持、理论限制、条件不足、暂缓、用户否决和 AI 判断分别记录。原话没有说明选择理由时留空。再次提出同一问题下的同名路线，程序会提示核对历史依据。
+
+连续接手会展示前六项决定，列出其余 ID，并标记含用户否决的项目。可以这样要求 Codex 核查。
+
+```text
+$research-handoff 连续接手「20260115-103000-deep-a1b2c3」。查预算决定的依据，区分被否决和暂缓的方案。
+核对哪些现行要求还缺少结果支持。只汇报，不补跑。
+```
+
+深度包会分别统计已关联与说明排除的用户消息、要求状态和旧主张的证据情况。一条消息可能含多个约束，行号全部关联仍有可能漏掉细节。独立复核的首读会隐藏这些旧判断。
+
 ## 保护在途实验
 
 ```text
@@ -141,7 +154,7 @@ logs/train.log 仍在追加，results/final.csv 尚未生成，这两项登记�
 | `01_USER_INTENT.md` · `02_PROJECT_STATE.md` · `03_EXPERIMENT_EVIDENCE.md` | 用户要求、项目状态、原始观测与复算入口。 |
 | `04_RESEARCH_HISTORY.md` · `05_PREVIOUS_JUDGMENTS.md` · `06_OPEN_QUESTIONS.md` | 决策变化、旧判断、反证和待解决的问题。 |
 | `07_HANDOFF_AUDIT.md` · `08_TRACE.json` | 审计范围和复核发现。深度模式额外生成 08，关联要求、主张和证据。 |
-| `09_CONTINUITY.json` | 最近进度、下一步、不可重复的工作、在途作业、用户决定和待定提议。 |
+| `09_CONTINUITY.json` | 最近进度、下一步、不可重复的工作、在途作业、用户决定及理由、历史路线和待定提议。 |
 | `packet.json` | 封存状态、文件指纹和可用的工作区信息。 |
 
 交接包保存证据位置和指纹，不复制全部原始数据。阶段快照只有 `SNAPSHOT.md` 和 `packet.json`。草稿和快照不能用于 `first` 或 `resume`。
@@ -163,7 +176,13 @@ python -I -B -S -X utf8 "$skill/scripts/relay.py" location
 python -I -B -S -X utf8 "$skill/scripts/relay.py" list
 python -I -B -S -X utf8 "$skill/scripts/relay.py" diff A B
 python -I -B -S -X utf8 "$skill/scripts/relay.py" timeline A B C
+python -I -B -S -X utf8 "$skill/scripts/relay.py" resume A --decision budget
+python -I -B -S -X utf8 "$skill/scripts/relay.py" resume A --coverage
 ```
+
+`--decision` 的参数是摘要中的问题 ID。仅深度包支持 `--coverage`，可查原话排除行、要求修订、待定项及关联主张的证据缺口。两种视图都先核验当前包，较长时用 `--page 2` 等继续阅读。
+
+若项目根目录下另有独立 Git 仓库，在建档的 `new` 命令后加 `--repo work/source`。最多明确指定 8 个相对目录，要求有提交且使用独立的 `.git` 实目录。建档读取分支和 HEAD，封存时为已登记仓库建立工作区基线。接手时核对同一范围，未登记的子仓库不会自动获得单独基线。工作区没有变化也可能保留着封存时的未提交编辑。
 
 `diff` 对比两个已封存版本的证据和目标，逐项要求对比需要两版都有 08。`timeline` 按指定顺序对比至少两个已封存的 v3 完整包。生成新包时用 `--previous` 绑定同一任务的外置前版裸编号，`resume` 会沿已关联的历史检查最近最多 24 版。未关联、改名或缺失的决定仍需人工核对。
 
@@ -205,6 +224,8 @@ python3 -I -B -S -X utf8 "$skill/scripts/register.py" status
 - 脚本无法恢复已经丢失的原文。Git 工作区检查有数量、大小和时间上限，可能跳过敏感、隐藏或被忽略的文件。指纹相同只能说明所检查的内容未变。
 
 ## 常见问题
+
+**3.0 交接包要转换吗？** 3.1 可以直接读取 3.0 包。使用新增的决策字段或子仓库登记时，接手方也需更新至 3.1。旧包没有记录的理由和仓库基线不会自动补齐。
 
 **还能用原来的交接包吗？** 旧文件保留原位。用 `handoff/<版本号>` 明确指定 1.0 或 2.0 已封存包，先用 `first` 复核。旧包没有 09。用 Git 克隆安装的用户可在技能目录检查本地改动，确认后用 `git pull --ff-only` 更新。原来的自动记录开关和 Hooks 配置无需重建。
 

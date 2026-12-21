@@ -1,5 +1,6 @@
 """Structural review checks for deep handoffs. No text is fetched from another thread."""
 from pathlib import Path
+from collections import Counter
 import json
 import os
 import re
@@ -112,6 +113,57 @@ def validate(trace,docs,history,files):
         need(textok(c.get("basis")),f"{code} 缺少复算口径、反证或不确定原因")
     need(current<=mapped,f"当前约束还未关联到判断或证据缺口 {sorted(current-mapped)}")
     return len(seen),len(excluded),len(findings)
+
+def coverage(data, history, audit, *, detailed=False):
+    """Summarize a verified trace. Counts describe the index, never semantic recall."""
+    goals, claims = data["goals"], data["claims"]
+    states = Counter(g["state"] for g in goals)
+    evidence = Counter(c["state"] for c in claims)
+    users = set(history["users"])
+    used = {line for g in goals for line in g["lines"]}
+    excluded = {line for group in data["excluded"] for line in group["lines"]}
+    lines = [f"【08 深度追溯 · {audit}】仅统计登记内容，不能证明语义完整。"]
+    if users:
+        lines.append(f"用户消息  可见 {len(users)}，关联 {len(used)}，说明排除 {len(excluded)}。")
+    else:
+        lines.append("没有可用的用户行号清单，无法核实历史覆盖。")
+    gaps = history.get("gaps", {})
+    if gaps:
+        labels = dict(bad="坏行", filtered="过滤", unreadable="未知文本", other_parts="非目标片段",
+                      no_phase="助手阶段不明", oversized="超大行", redacted="脱敏")
+        counts = [f"{name} {gaps[key]}" for key, name in labels.items()
+                  if type(gaps.get(key)) is int and gaps[key] > 0]
+        lines.append("历史提示  " + "，".join(counts or ["类别待核"]) + "。影响见 07。")
+    lines.extend([
+        f"要求  现行 {states['active']}，待确认 {states['open']}，被取代 {states['replaced']}，已否决 {states['rejected']}。",
+        f"旧主张  有支持 {evidence['supported']}，有限 {evidence['limited']}，冲突 {evidence['conflict']}，未知 {evidence['unknown']}。"
+    ])
+    if not detailed:
+        return "\n".join(lines + ["按需用 resume <版本> --coverage 查看编号和证据缺口。"])
+
+    if history.get("gap"):
+        lines.append("原清单说明  " + json.dumps(history["gap"], ensure_ascii=False))
+    if excluded:
+        lines.append("已排除  第 " + "、".join(map(str, sorted(excluded))) + " 行，理由见 08 的 excluded。")
+    linked = {g["id"]: [] for g in goals}
+    for claim in claims:
+        for key in dict.fromkeys(claim["goals"]):
+            linked[key].append(claim["id"])
+    names = dict(active="现行", open="待确认", replaced="被取代", rejected="已否决",
+                 supported="有支持", limited="有限", conflict="冲突", unknown="未知")
+    for goal in goals:
+        key = goal["id"]
+        replacement = " → " + goal["by"] if goal["state"] == "replaced" else ""
+        origin = "" if goal["lines"] else "，无线程行号"
+        links = "、".join(linked[key]) or "无关联主张"
+        lines.append(f"{key}{replacement}  {names[goal['state']]}{origin}  {links}")
+    for claim in claims:
+        count = len(set(claim["files"]))
+        files = f"{count} 份登记文件" if count else "无文件依据"
+        lines.append(f"{claim['id']}  {names[claim['state']]}  {files}")
+    lines.append("原复核局限  " + json.dumps(data["limits"], ensure_ascii=False))
+    lines.append("按 U 回查 01，按 C 查 08 的 basis 与 03 原件。须另核实理由、否决与失败条件是否遗漏。")
+    return "\n".join(lines)
 
 def unchanged(m):
     snap=m["history"]

@@ -13,6 +13,7 @@ _ID = re.compile(r"[0-9]{8}-[0-9]{6}-(snapshot|quick|standard|deep)-[a-f0-9]{6}"
 _TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
                    r"(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})?")
 _MAX_MANIFEST = 4 * 1024 * 1024
+V3 = ("research-handoff/3", "research-handoff/3.1")
 
 
 def project_id(root: Path) -> str:
@@ -151,8 +152,8 @@ def _summary(folder, mode, ref, project):
         return None
     m = json.loads(data.decode("utf-8-sig"), object_pairs_hook=_unique)
     if (not isinstance(m, dict)
-            or m.get("schema") not in ("research-handoff/1", "research-handoff/2", "research-handoff/3")
-            or (m["schema"] == "research-handoff/3" and m.get("project_id") != project)
+            or m.get("schema") not in ("research-handoff/1", "research-handoff/2", *V3)
+            or (m["schema"] in V3 and m.get("project_id") != project)
             or m.get("kind") not in ("dev", "research", "study") or m.get("mode") != mode
             or not _TIME.fullmatch(m.get("created", ""))
             or (m.get("sealed") is not None and not _TIME.fullmatch(m["sealed"]))):

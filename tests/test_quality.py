@@ -38,6 +38,53 @@ def add_goal(folder, trace, uid, line, text, replaces=None):
 
 
 class HandoffQuality(fixture.RelayCase):
+    def test_coverage_exposes_trace_gaps_without_reprinting_history_or_biasing_first(self):
+        self.append("event_msg", type="user_message", message="补充核对，预算待定。")
+        self.append("event_msg", type="user_message", message="术语解释。")
+        p = self.new()
+        data = self.trace(p)
+        self.assertEqual(self.read(p)["history"]["users"], [2, 3, 4])
+        data["goals"].extend([
+            dict(id="U2", source="第 3 行", state="open", lines=[3]),
+            dict(id="U3", source="第 2 行", state="replaced", by="U1", lines=[2]),
+            dict(id="U4", source="第 3 行", state="rejected", lines=[3])])
+        data["excluded"].append(dict(lines=[4], why="没有变更任务"))
+        data["claims"].extend([
+            dict(id="C2", state="unknown", goals=["U2"], files=[], basis=SECRET),
+            dict(id="C3", state="conflict", goals=["U1"], files=[SCORE], basis=SECRET)])
+        data["limits"] = "尚无第二组观测"
+        self.write_trace(p, data)
+        with (p / INTENT).open("a", encoding="utf-8") as f:
+            f.write("U2 预算待定，U3 已修订，U4 决定排除")
+        with (p / JUDGMENT).open("a", encoding="utf-8") as f:
+            f.write("C2 C3 " + SECRET)
+        self.seal(p)
+        summary = self.cli("resume", p)
+        report = self.cli("resume", p, "--coverage")
+        first = self.cli("first", p)
+        for value in ("可见 3", "关联 2", "排除 1", "待确认 1", "冲突 1", "未知 1"):
+            self.assertIn(value, summary)
+            self.assertIn(value, report)
+        for value in ("U3 → U1", "C2", "C3", "尚无第二组观测", "无文件", "第 4 行"):
+            self.assertIn(value, report)
+            self.assertNotIn(value, first)
+        for output in (summary, report, first):
+            self.assertNotIn(SECRET, output)
+            self.assertNotIn("术语解释", output)
+        (p / TRACE).write_bytes(b"{}")
+        self.assertNotIn("尚无第二组观测", self.cli("resume", p, "--coverage", ok=False))
+
+    def test_coverage_distinguishes_missing_sources_and_non_deep_packets(self):
+        p = self.new("--sources-only", "仅合成文件")
+        self.seal(p)
+        report = self.cli("resume", p, "--coverage")
+        self.assertIn("仅合成文件", report)
+        self.assertNotIn("可见 0", report)
+        standard = self.new("--mode", "standard")
+        self.seal(standard)
+        self.assertIn("深度", self.cli("resume", standard, "--coverage", ok=False))
+        self.assertNotIn("可见 0", self.cli("resume", standard))
+
     def test_v1_sealed_deep_is_readable_without_v2_files(self):
         # Reconstruct a sealed legacy packet independently of the v2 writer.
         p = self.root / "legacy"

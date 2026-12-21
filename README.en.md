@@ -1,4 +1,4 @@
-# Research Handoff 3.0
+# Research Handoff 3.1
 
 [简体中文](README.md) · **English**
 
@@ -55,7 +55,7 @@ chats, so keep the agreed approach. Check my revisions, completed experiments,
 jobs in flight, and the next step. Give me the prompt for a fresh chat.
 ```
 
-By default, 3.0 writes to `$CODEX_HOME/research-handoff-packets/<project-key>/<version-id>/` outside your research repository. The key derives from the project root path. The default Codex home is `~/.codex`. If asked for write access, the project's packet directory is sufficient. The skill will not silently fall back to writing inside the project.
+By default, packets go to `$CODEX_HOME/research-handoff-packets/<project-key>/<version-id>/` outside your research repository. The key derives from the project root path. The default Codex home is `~/.codex`. If asked for write access, the project's packet directory is sufficient. The skill will not silently fall back to writing inside the project.
 
 ### 2. Open a fresh chat at the same project root
 
@@ -124,6 +124,20 @@ flowchart TD
 3. **Preserve decisions.** Keep user choices separate from model proposals. Changing direction requires a reason, extra work and compute estimates, likely losses, reusable work, and expected benefits. Stable question IDs help flag A → B → A reversals for review. The user makes the decision.
 4. **Read by purpose.** `resume` prioritizes progress in 09 and requirements in 01. Review and reassessment use `first` to read 01–03 before reporting a preliminary view and comparing earlier interpretations. Source documents and existing context may still reveal prior conclusions.
 
+### Recover the reason for a decision
+
+A user might defer a third run until extra compute is approved. Capture the reason, the source and any conditions for reopening the question. Distinguish a user veto, a deferral, an empirical result, a theoretical limitation, an implementation obstacle and an AI opinion. Leave the rationale out if the user never gave one. A proposal that matches a recorded route under the same question ID triggers a reminder to check the history.
+
+The resume preview shows six decisions, lists the remaining IDs and flags entries with a user veto. For example, you can ask Codex for a focused check.
+
+```text
+$research-handoff Resume packet 20260115-103000-deep-a1b2c3. Check why we kept the budget
+and which routes were rejected or deferred. Which current requirements still
+lack supporting results? Report only. Do not rerun anything.
+```
+
+Deep packets summarize mapped and excluded user messages, requirement states and the evidence behind earlier claims. One message can contain several constraints. Even complete line coverage can miss a condition. The first pass of an independent review keeps earlier assessments hidden.
+
 ## Jobs in flight
 
 ```text
@@ -145,7 +159,7 @@ The live-file check records metadata such as presence, size, and modification ti
 | `01_USER_INTENT.md` · `02_PROJECT_STATE.md` · `03_EXPERIMENT_EVIDENCE.md` | Requirements, project state, observations, and pointers for recalculation. |
 | `04_RESEARCH_HISTORY.md` · `05_PREVIOUS_JUDGMENTS.md` · `06_OPEN_QUESTIONS.md` | Decisions, previous interpretations, counterevidence, and open questions. |
 | `07_HANDOFF_AUDIT.md` · `08_TRACE.json` | Audit scope and findings. Deep mode adds 08 to link requirements, claims, and evidence. |
-| `09_CONTINUITY.json` | Last verified progress, next step, work to avoid repeating, jobs, decisions, and outstanding proposals. |
+| `09_CONTINUITY.json` | Last verified progress, next step, work to avoid repeating, jobs, decisions and their rationale, earlier approaches and outstanding proposals. |
 | `packet.json` | Seal status, file fingerprints, and available working tree information. |
 
 Packets store pointers and fingerprints, not full copies of the data. Milestone snapshots contain only `SNAPSHOT.md` and `packet.json`. Neither drafts nor snapshots can be opened with `first` or `resume`.
@@ -167,7 +181,13 @@ python -I -B -S -X utf8 "$skill/scripts/relay.py" location
 python -I -B -S -X utf8 "$skill/scripts/relay.py" list
 python -I -B -S -X utf8 "$skill/scripts/relay.py" diff A B
 python -I -B -S -X utf8 "$skill/scripts/relay.py" timeline A B C
+python -I -B -S -X utf8 "$skill/scripts/relay.py" resume A --decision budget
+python -I -B -S -X utf8 "$skill/scripts/relay.py" resume A --coverage
 ```
+
+Use a question ID from the preview with `--decision`. Deep packets also support `--coverage` to inspect excluded line numbers, revisions, pending requirements and gaps in the evidence for linked claims. Both views verify the packet first. Use `--page 2` and subsequent pages for long reports.
+
+For an independent Git repository inside the project, add `--repo work/source` to `new`. Specify up to eight relative directories, each with a commit and a standalone `.git` directory. Registration records the branch and HEAD. Sealing establishes a worktree baseline for each registered repository. Future checks cover the same set. Other nested repositories get no separate baseline. A match can include uncommitted edits present at sealing.
 
 `diff` compares evidence and goals in two sealed packets. Item-level comparison of requirements needs 08 in both. `timeline` takes two or more sealed, full v3 packets in the order you supply. When creating a packet, use `--previous` with the bare ID of a related packet in the default store. Then `resume` checks up to 24 linked versions for changes. Unlinked, renamed, or missing decisions still need manual review.
 
@@ -209,6 +229,8 @@ Send `$research-handoff Turn off recording for this thread.` to stop future writ
 - The scripts cannot recover missing text. Git checks have size, count, and time limits, and can skip sensitive, hidden, or ignored files. Matching fingerprints establish only that the checked content is unchanged.
 
 ## Troubleshooting
+
+**Do 3.0 packets need conversion?** Version 3.1 reads them directly. Upgrade the receiving skill to 3.1 when using the new decision fields or registered repositories. Missing rationales and repository baselines cannot be reconstructed automatically.
 
 **What happens to existing packets?** Files stay where they are. Use an explicit path such as `handoff/<version-id>` with `first` for a sealed 1.0 or 2.0 packet. Older packets have no 09. If you installed via Git, review local changes and run `git pull --ff-only` in the skill directory to update. Existing recording preferences and hook registrations can stay in place.
 

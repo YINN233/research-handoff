@@ -129,6 +129,14 @@ class RelayCase(unittest.TestCase):
 
 
 class RelayTests(RelayCase):
+    def test_long_packet_path_supports_atomic_manifest_updates(self):
+        # A realistic Windows path where all public filenames fit under MAX_PATH.
+        parent = self.root / ("p" * max(1, 192 - len(str(self.root))))
+        p = self.new("--mode", "standard", "--base", str(parent))
+        self.seal(p)
+        self.cli("resume", p)
+        self.assertEqual({f.name for f in p.iterdir()}, set(self.read(p)["documents"]) | {"packet.json"})
+
     def test_default_non_git_roundtrip(self):
         folder = self.new()
         draft = self.read(folder)

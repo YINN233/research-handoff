@@ -26,6 +26,11 @@ def packet(*rows):
     return {"items": list(rows)}
 
 
+def alternative(choice="B", status="user_rejected"):
+    return dict(choice=choice, status=status, reason="超过本阶段的预算",
+                source="01 的 U4，用户第 16 行", reopen="下一阶段预算确定后重新询问")
+
+
 class DecisionsTest(unittest.TestCase):
     def test_empty_is_independent_and_neutral(self):
         data = template()
@@ -126,6 +131,115 @@ class DecisionsTest(unittest.TestCase):
         doc = (ROOT / "references" / "decisions.md").read_text(encoding="utf-8")
         example = doc.split("~~~json\n")[1].split("\n~~~")[0]
         validate(json.loads(example))
+
+    def test_preview_lists_every_hidden_id_and_detail_is_scoped(self):
+        last = item("明细路线", "候选方案", topic="Metric", source="出处" * 110)
+        last.update(rationale="按旧表复算更方便", alternatives=[alternative()])
+        data = packet(*(item("其他问题", topic=f"key{i}") for i in range(7)), last)
+        original = deepcopy(data)
+        preview = summary(data)
+        for text in ["共 8 项", "展示 6 项", "key6", "Metric", "--decision", "否决"]:
+            self.assertIn(text, preview)
+        self.assertNotIn("明细路线", preview)
+        self.assertNotIn("候选方案", preview)
+        detail = api["detail"](data, "metRIC")
+        for text in ["授权", "未确认", "用户否决", last["rationale"], *last["confirmed"].values(),
+                     *last["proposal"].values(), *last["alternatives"][0].values()]:
+            self.assertIn(text, detail)
+        self.assertNotIn("其他问题", detail)
+        for key in ["missing", [], "Metric\n", ""]:
+            with self.assertRaises(ValueError):
+                api["detail"](data, key)
+        self.assertEqual(data, original)
+
+    def test_alternatives_are_allowed_without_user_confirmation(self):
+        statuses = ("empirical", "theoretical", "deferred", "blocked", "ai_only")
+        routes = [alternative(str(n), status) for n, status in enumerate(statuses)]
+        del routes[-1]["reopen"]
+        routes[-1]["reason"] = '旧 AI 猜测 "难以收敛"'
+        data = packet(dict(item(), alternatives=routes))
+        validate(data)
+        detail = api["detail"](data, "metric")
+        for status in statuses:
+            self.assertIn(status, detail)
+        self.assertIn(json.dumps(routes[-1]["reason"], ensure_ascii=False), detail)
+        self.assertNotIn("用户否决", detail)
+        self.assertNotIn("用户确认记录", summary(data))
+        self.assertEqual(compare([data, packet(dict(item(), alternatives=routes[::-1]))]), [])
+
+    def test_rejects_ambiguous_or_unbounded_alternatives_and_rationale(self):
+        bad = [dict(item("A"), rationale=r) for r in ("", "【待填写】", "理由\n下一行", [], "字"*401)]
+        bad += [dict(item(proposal="B"), rationale="不应把 AI 推测当成用户理由"),
+                dict(item(), alternatives=[])]
+        for name in ("choice", "status", "reason", "source"):
+            row = alternative()
+            del row[name]
+            bad.append(dict(item("A"), alternatives=[row]))
+        for value in ({}, None, [1], [alternative(), alternative()],
+                      [alternative(str(i)) for i in range(9)],
+                      [alternative(status="approved")], [alternative(status=[])],
+                      [dict(alternative(), source="")], [dict(alternative(), reopen="无")],
+                      [dict(alternative(), execute=True)], [alternative("B\u202eC")]):
+            bad.append(dict(item("A"), alternatives=value))
+        for row in bad:
+            with self.subTest(row=row):
+                for fn in (validate, summary, lambda d: api["detail"](d, "metric")):
+                    with self.assertRaises(ValueError):
+                        fn(packet(row))
+
+    def test_missing_history_and_revived_proposal_across_gaps(self):
+        old = packet(dict(item("A"), rationale="预算有限", alternatives=[alternative()]))
+        for later in [packet(), packet(item("A"))]:
+            notes = "\n".join(compare([old, later]))
+            self.assertIn("理由", notes)
+            self.assertIn('"B"', notes)
+        revived = packet(item("A", "B", topic="Metric"))
+        notes = compare([old, packet(), revived, revived])
+        matches = [line for line in notes if "用户否决" in line and "建议" in line]
+        self.assertEqual(len(matches), 1)
+        self.assertIn('"B"', matches[0])
+        other = packet(item("A", "B", topic="another"))
+        self.assertFalse(any("用户否决" in line and "建议" in line for line in compare([old, other])))
+
+    def test_changed_failure_status_or_reopening_condition_is_reported(self):
+        old = packet(dict(item(), alternatives=[alternative(status="ai_only")]))
+        for patch in [dict(status="empirical"), dict(reopen="完成两次复算后")]:
+            new = deepcopy(old)
+            new["items"][0]["alternatives"][0].update(patch)
+            notes = "\n".join(compare([old, new]))
+            self.assertIn('"B"', notes)
+            self.assertNotIn("用户否决", notes)
+        revived = packet(item(proposal="B"))
+        notes = "\n".join(compare([old, revived]))
+        self.assertIn("AI", notes)
+        self.assertNotIn("用户否决", notes)
+
+    def test_new_assessment_cannot_silently_replace_a_historical_veto(self):
+        first = packet(dict(item("A"), alternatives=[alternative()]))
+        paused = packet(dict(item("A"), alternatives=[alternative(status="deferred")]))
+        latest = packet(item("A", "B"))
+        messages = compare([first, paused, packet(), latest])
+        warning = next(note for note in messages if "第 4 份" in note and "暂缓" in note)
+        self.assertIn("用户否决", warning)
+        self.assertIn("修订", warning)
+
+    def test_same_packet_proposal_conflict_does_not_accumulate(self):
+        data = packet(dict(item("A", "B"), alternatives=[alternative()]))
+        notes = compare([data] * 5)
+        self.assertEqual(len(notes), 1)
+        self.assertIn("用户否决", notes[0])
+        self.assertIn("未确认建议", notes[0])
+
+    def test_focused_view_keeps_previous_veto_when_latest_record_is_incomplete(self):
+        old = packet(dict(item("A"), alternatives=[alternative()]), item("无关主题", topic="else"))
+        later = packet(item("A", "B"))
+        text = api["focus"]([old, packet(), later], "METRIC")
+        self.assertIn("用户否决", text)
+        self.assertIn(alternative()["reason"], text)
+        self.assertNotIn("无关主题", text)
+        self.assertIn("本版未列出", api["focus"]([old, packet()], "metric"))
+        with self.assertRaises(ValueError):
+            api["focus"]([old], "unknown")
 
 
 if __name__ == "__main__":

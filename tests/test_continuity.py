@@ -51,6 +51,104 @@ def snapshot(root):
 
 
 class ContinuityTest(fixture.RelayCase):
+    def test_seventh_decision_detail_is_verified_and_blind_review_stays_independent(self):
+        p = self.new()
+        data = card(p)
+        rows = data["decisions"]["items"]
+        rows.extend(dict(id=f"key{i}", question=f"问题{i}", confirmed=dict(
+            choice=f"保留{i}", source="合成原话 U1"), proposal=None) for i in range(2, 7))
+        rows.append(dict(id="budget", question="算力", confirmed=dict(
+            choice="原预算", source="原话 U1"), proposal=None, rationale="不增加费用",
+            alternatives=[dict(choice="改跑三轮", status="user_rejected",
+                               reason="超出现有配额", source="原话 U1", reopen="用户追加额度")]))
+        save_card(p, data)
+        self.seal(p)
+        before = snapshot(self.root.parent)
+        preview = self.cli("resume", p)
+        self.assertIn("budget", preview)
+        self.assertNotIn("超出现有配额", preview)
+        details = self.cli("resume", p, "--decision", "BUDGET")
+        blind = self.cli("first", p)
+        for item in ("不增加费用", "改跑三轮", "超出现有配额", "用户追加额度", "原话 U1"):
+            self.assertIn(item, details)
+            self.assertNotIn(item, blind)
+        self.assertNotIn(PLAN, details)
+        self.cli("resume", p, "--decision", "missing", ok=False)
+        self.cli("resume", p, "--coverage", "--decision", "budget", ok=False)
+        self.assertEqual(snapshot(self.root.parent), before)
+        self.result.write_bytes(b"changed")
+        for options in (("--decision", "budget"), ("--coverage",)):
+            refused = self.cli("resume", p, *options, ok=False)
+            self.assertNotIn("超出现有配额", refused)
+            self.assertNotIn(PROGRESS, refused)
+
+    def test_five_linked_packets_preserve_a_warning_after_a_missing_decision(self):
+        parent = None
+        for stage in range(5):
+            p = self.new("--mode", "quick", *(("--previous", parent) if parent else ()))
+            data = card(p, ["A", "A", "B", "B", "A"][stage])
+            if stage == 0:
+                data["decisions"]["items"].append(dict(
+                    id="budget", question="追加费用", confirmed=None, proposal=None,
+                    alternatives=[dict(choice="追加算力", status="user_rejected",
+                                       reason="费用重复", source="首版 U1")]))
+                save_card(p, data)
+            if stage == 1:
+                data["decisions"]["items"].clear()
+                save_card(p, data)
+            self.seal(p)
+            parent = p.name
+        out = self.cli("resume", parent)
+        self.assertIn("5 版", out)
+        self.assertIn("遗漏用户确认", out)
+        self.assertIn('"A" → "B" → "A"', out)
+        focused = self.cli("resume", parent, "--decision", "metric")
+        self.assertIn('"A" → "B" → "A"', focused)
+        self.assertNotIn("追加算力", focused)
+        old = self.cli("resume", parent, "--decision", "budget")
+        self.assertIn("费用重复", old)
+        self.assertIn("本版未列出", old)
+        self.assertNotIn(PLAN, old)
+        self.assertNotIn("反复", self.cli("first", p))
+
+    @unittest.skipUnless(shutil.which("git"), "Git unavailable")
+    def test_registered_repository_is_checked_separately_and_hides_its_name_in_first(self):
+        repo = self.root / "work" / "独立源码"
+        repo.mkdir(parents=True)
+        def git(*args):
+            return subprocess.check_output(["git", "--no-optional-locks", "-c", "user.name=Test",
+                                            "-c", "user.email=test@example.invalid", *args],
+                                           cwd=repo, env=self.env, timeout=15)
+        git("init", "-q")
+        git("commit", "--allow-empty", "-qm", "base")
+        sha = git("rev-parse", "HEAD").decode("ascii").strip()
+        rel = repo.relative_to(self.root).as_posix()
+        self.cli("new", "--repo", "../outside", ok=False)
+        p = self.new("--mode", "standard", "--repo", rel)
+        self.assertIn(p.name, self.cli("list"))
+        active = rel + "/updates.log"
+        self.cli("live", p, "--paths", active)
+        card(p, paths=[active])
+        self.seal(p)
+        manifest = self.read(p)
+        self.assertEqual(manifest["repositories"][rel]["head"], sha)
+        (repo / "updates.log").write_text("event", encoding="utf-8")
+        out = self.cli("resume", p)
+        self.assertIn(rel, out)
+        self.assertIn(sha[:8], out)
+        self.assertNotIn(rel, self.cli("first", p))
+        (repo / "new.txt").write_text("edit", encoding="utf-8")
+        self.assertNotIn(PROGRESS, self.cli("resume", p, ok=False))
+        self.assertNotIn(rel, self.cli("first", p, ok=False))
+        changed = self.new("--repo", rel)
+        git("commit", "--allow-empty", "-qm", "next")
+        self.assertIn("HEAD", self.seal(changed, ok=False))
+        self.assertFalse(self.read(changed)["sealed"])
+        self.assertIn("HEAD", self.cli("check", p, ok=False))
+        del manifest["repositories"]
+        self.replace(p, manifest)
+        self.cli("resume", p, ok=False)
+
     @unittest.skipUnless(shutil.which("git"), "Git unavailable")
     def test_git_job_keeps_writing_without_index_or_project_edits(self):
         def git(*args):

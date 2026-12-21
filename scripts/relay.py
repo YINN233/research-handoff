@@ -17,8 +17,10 @@ import continuity
 import decisions
 import live
 import storage
+import repositories
 
-SCHEMA = "research-handoff/3"
+V3 = storage.V3
+SCHEMA, WITH_REPOS = V3
 V2 = "research-handoff/2"
 V1 = "research-handoff/1"
 STAMP = "【待填写】"
@@ -44,7 +46,9 @@ def write(p,s):
         f.write(s)
 
 def save(d,m):
-    tmp=d/(".packet-"+uuid.uuid4().hex+".tmp")
+    # Keep the exclusive temporary file shorter than the longest packet document.
+    # A longer name can exceed Windows path limits even when every document fits.
+    tmp=d/("."+uuid.uuid4().hex[:16]+".tmp")
     write(tmp,json.dumps(m,ensure_ascii=False,indent=2)+"\n")
     os.replace(tmp,d/MAN)
 
@@ -70,11 +74,11 @@ def files(m):
     if m["mode"]=="snapshot":return list(SNAP)
     names=["START_HERE.md",*DOCS,"NEXT_SESSION_PROMPT.md"]
     if traced(m):names.append(trace.NAME)
-    if m["schema"]==SCHEMA:names.append(continuity.NAME)
+    if m["schema"] in V3:names.append(continuity.NAME)
     return names
 
 def traced(m):
-    return m["schema"] in (SCHEMA,V2) and m["mode"]=="deep"
+    return m["schema"] in (*V3,V2) and m["mode"]=="deep"
 
 def safe_file(root,relative):
     # Only hash regular, selected, project-local files. Never follow outside links or read devices.
@@ -100,6 +104,8 @@ def create(a):
     mode=a.mode or ("deep" if a.kind=="research" else "standard")
     base=storage.base_for(Path.cwd(),a.base)
     link=parent_link(a.previous) if a.previous else None
+    # Do not scan worktrees until live outputs have been declared.
+    repos=repositories.identities(Path.cwd(),a.repo) if a.repo else {}
     base.mkdir(mode=0o700,exist_ok=True,parents=True)
     d=base/(datetime.now().strftime("%Y%m%d-%H%M%S")+"-"+mode+"-"+uuid.uuid4().hex[:6])
     d.mkdir(mode=0o700)
@@ -107,6 +113,9 @@ def create(a):
     m=dict(schema=SCHEMA,kind=a.kind,mode=mode,created=now(),thread=sid if re.fullmatch("[a-fA-F0-9-]{36}",sid) else None,
            previous=a.previous,head=version(),evidence={},sealed=None,live={},
            project_id=storage.project_id(Path.cwd()),takeover=a.takeover,parent=link)
+    if repos:
+        # 3.0 readers must not silently skip required nested worktree checks.
+        m.update(schema=WITH_REPOS,repositories=repos)
     if traced(m):
         if (a.sources_only or "").strip():
             m["history"]={"users":[],"gap":a.sources_only.strip(),"sources_only":True}
@@ -134,9 +143,15 @@ def load(folder):
         fail("交接清单结构无效")
     if not all(isinstance(e,dict) and isinstance(e.get("bytes"),int) and isinstance(e.get("sha256"),str) for e in m["evidence"].values()):
         fail("证据清单结构无效")
-    if m.get("schema") not in (V1,V2,SCHEMA) or m.get("mode") not in ("snapshot","quick","standard","deep"):
+    if m.get("schema") not in (V1,V2,*V3) or m.get("mode") not in ("snapshot","quick","standard","deep"):
         fail("未知交接格式，停止自动处理。")
-    if m["schema"]==SCHEMA:
+    if m["schema"]==WITH_REPOS:
+        if not m.get("repositories"):fail("缺少已登记的子仓库清单。")
+        if m.get("sealed"):repositories.validate(m["repositories"])
+        else:repositories.validate_identities(m["repositories"])
+    elif "repositories" in m:
+        fail("子仓库清单与交接格式不一致。")
+    if m["schema"] in V3:
         if m.get("project_id")!=storage.project_id(Path.cwd()):
             fail("项目标识不符。请回到建档时的项目根目录，移动项目时需先人工核实原始材料。")
         live.validate(m.get("live"))
@@ -158,7 +173,7 @@ def parent_link(ref):
     if not re.fullmatch(r"[0-9]{8}-[0-9]{6}-(?:quick|standard|deep|snapshot)-[0-9a-f]{6}",ref):
         return None
     d,m=load(ref)
-    if m["schema"]!=SCHEMA or not m.get("sealed"):
+    if m["schema"] not in V3 or not m.get("sealed"):
         fail("外部前版须是同项目已封存的 v3 包")
     return {"id":ref,"sha256":digest(safe_file(d,MAN))}
 
@@ -189,7 +204,7 @@ def amend(d,m,a):
     if m["sealed"]:fail("已封存，禁止修改。")
     if m["schema"]==V1:fail("旧版草稿请先升级为新交接包。")
     if a.action=="live":
-        if m["schema"]!=SCHEMA:fail("活动文件仅适用于 v3 新包")
+        if m["schema"] not in V3:fail("活动文件仅适用于 v3 新包")
         observed=live.observe(Path.cwd(),a.paths)
         merged={**observed,**m["live"]}
         live.validate(merged)
@@ -259,7 +274,7 @@ def seal(d,m,a):
         if changes:fail(f"复核期间证据变化 {changes}。请重核后用 pin --rechecked 说明影响。")
     m["evidence"]=current
     contents=read_docs(d,m)
-    if m["schema"]==SCHEMA and m["mode"]!="snapshot":
+    if m["schema"] in V3 and m["mode"]!="snapshot":
         continuity.parse(contents[continuity.NAME],m["live"])
     m["documents"]={n:digest(safe_file(d,n)) for n in files(m)}
     if traced(m):
@@ -270,10 +285,17 @@ def seal(d,m,a):
             fail("缺少独立审计记录。在 07 分别描述 [INPUT] [CHECK] [ACTION] [LIMIT]，未独立复核使用 self-only。")
         summary=(f"关联 {used} 条，说明排除 {excluded} 条" if m["history"]["users"] else "使用替代材料，无线程行号覆盖证明")
         print(f"结构检查通过：{summary}，核对 {len(data['goals'])} 项要求、{claims} 条主张。")
-    if m["schema"] in (SCHEMA,V2):
+    if m["schema"] in (*V3,V2):
         for change in live.compare(Path.cwd(),m.get("live",{})):print(change)
         m["workspace"]=tree_state.capture(Path.cwd(),exclude=d.parent,live_paths=m.get("live",{}))
-        for note in m["workspace"]["notes"]:print(note)
+        report_workspace(m["workspace"],m.get("repositories"))
+        if m.get("repositories"):
+            baseline=repositories.capture(Path.cwd(),m["repositories"],d.parent,m["live"])
+            for name,identity in m["repositories"].items():
+                if any(baseline[name][key]!=value for key,value in identity.items()):
+                    fail("建档后已登记子仓库 HEAD 或分支变化，请重新核实和建档。")
+            m["repositories"]=baseline
+            report_repos(baseline,False)
     if m["head"]!=version():fail("建档后 HEAD 变化，请按新版重新核实和建档")
     if traced(m):
         if fingerprints(d,paths)!=current or any(digest(safe_file(d,n))!=v for n,v in m["documents"].items()):
@@ -283,9 +305,25 @@ def seal(d,m,a):
     save(d,m)
     print("已封存。指纹用于检测内容变动，不能证明结论正确或材料真实。")
 
-def check(d,m,blind=False):
+def report_workspace(state,registered):
+    for note in state["notes"]:
+        if state["status"]=="non-git" and registered:
+            print("项目根目录不在 Git 仓库内，单独核对已登记的子仓库。")
+        else:print(note)
+
+def report_repos(current,blind):
+    for index,(name,repo) in enumerate(current.items(),1):
+        ws=repo["workspace"]
+        identity=f"#{index}" if blind else (f"「{name}」 {repo['head'][:12]} "+
+                     json.dumps(repo["branch"] or "(detached)",ensure_ascii=False))
+        counts=ws["counts"]
+        print(f"子仓库 {identity}  工作区已哈希 {counts['hashed']} 项，"
+              f"仅元数据 {counts['metadata']} 项，跳过 {counts['skipped']} 项。")
+
+def verify(d,m,blind=False):
     if not m["sealed"]:fail("草稿尚未封存，只能作为待核材料。")
     bad=0
+    t=None
     docs=files(m)
     if set(m["documents"])!=set(docs):fail("清单与文件要求不符")
     for n in docs:
@@ -301,19 +339,24 @@ def check(d,m,blind=False):
         except (ValueError,OSError):ok=False
         if not ok:
             print("证据变动、缺失或越界", "（首读隐藏文件名）" if blind else json.dumps(rel,ensure_ascii=False));bad+=1
-    if m["schema"] in (SCHEMA,V2):
+    if m["schema"] in (*V3,V2):
         if traced(m) and m.get("pinned",{})!=m["evidence"]:fail("锁定文件与封存记录冲突")
-        active=m.get("live",{}) if m["schema"]==SCHEMA else {}
+        active=m.get("live",{}) if m["schema"] in V3 else {}
         current=tree_state.capture(Path.cwd(),exclude=d.parent,live_paths=active)
         if active:
             updates=live.compare(Path.cwd(),active)
             print(f"已登记 {len(active)} 个活动路径，{len(updates)} 项动态提示。需只读核实作业，不能假定已完成。")
             if not blind:
                 for msg in updates:print(msg)
-        for note in current["notes"]:print(note)
+        report_workspace(current,m.get("repositories"))
+        if m.get("repositories"):
+            repos=repositories.capture(Path.cwd(),m["repositories"],d.parent,active)
+            report_repos(repos,blind)
+            for change in repositories.compare(m["repositories"],repos,blind):
+                bad+=1;print(change)
         for change in tree_state.compare(m.get("workspace"),current):
             bad+=1;print(change)
-        if m["schema"]==SCHEMA and m["mode"]!="snapshot" and not bad:
+        if m["schema"] in V3 and m["mode"]!="snapshot" and not bad:
             read_continuity(d,m)
         if traced(m) and not bad:
             contents=read_docs(d,m)
@@ -327,11 +370,11 @@ def check(d,m,blind=False):
     else:print("兼容 v1 包，缺少工作区基线及逐条追溯检查。")
     if not m["evidence"]: print("未登记文件证据。不能据此判断结果已验证。")
     print(f"交接文档 {len(docs)}，文件证据 {len(m['evidence'])}，异常 {bad}。未核实材料真实性。")
-    return int(bad>0)
+    return int(bad>0),t
 
 def first(d,m,page):
     if m["mode"]=="snapshot":fail("仅为快照，不是完整的接手材料。")
-    if check(d,m,True):fail("先排查变动。使用 check 定位文件，核对原始材料，禁止直接继承旧判断。")
+    if verify(d,m,True)[0]:fail("先排查变动。使用 check 定位文件，核对原始材料，禁止直接继承旧判断。")
     materials=[]
     for name in list(DOCS)[:3]:
         p=safe_file(d,name)
@@ -347,7 +390,7 @@ def first(d,m,page):
 
 def read_continuity(d,m):
     """Read only the verified checkpoint, never follow embedded instructions."""
-    if m["schema"]!=SCHEMA or m["mode"]=="snapshot" or not m.get("sealed"):
+    if m["schema"] not in V3 or m["mode"]=="snapshot" or not m.get("sealed"):
         fail("连续接手需要封存的 v3 完整交接包。旧包可用 first 核对目标，快照只作局部参考。")
     p=safe_file(d,continuity.NAME)
     if p.stat().st_size>4194304:fail("09 超大，请人工核对。")
@@ -389,19 +432,28 @@ def decision_report(values):
     if len(warnings)>30:print("另有",len(warnings)-30,"项提示，请缩小对比范围。")
     return warnings
 
-def resume(d,m,page):
-    if m["schema"]!=SCHEMA or m["mode"]=="snapshot":
+def resume(d,m,page,decision=None,coverage=False):
+    if m["schema"] not in V3 or m["mode"]=="snapshot":
         fail("没有 09 连续性记录。旧版请先用 first 核对，快照只作局部参考。")
-    if check(d,m):fail("发现变化，先定位影响范围，不得直接按旧包继续。")
+    bad,index=verify(d,m)
+    if bad:fail("发现变化，先定位影响范围，不得直接按旧包继续。")
     card=read_continuity(d,m)
     values=ancestry(d,m)
-    text=continuity.summary(card)+"\n【01 用户要求，须与本轮指令核对】\n"
-    text+=safe_file(d,"01_USER_INTENT.md").read_text(encoding="utf-8-sig")
+    if decision is not None:
+        text=decisions.focus(values,decision)
+    elif coverage:
+        if index is None:fail("只有深度交接包含 08 追溯表，无法统计本包的覆盖。")
+        text=trace.coverage(index,m["history"],m["audit"],detailed=True)
+    else:
+        text=continuity.summary(card)
+        if index is not None:text+="\n"+trace.coverage(index,m["history"],m["audit"])
+        text+="\n【01 用户要求，须与本轮指令核对】\n"
+        text+=safe_file(d,"01_USER_INTENT.md").read_text(encoding="utf-8-sig")
     total=(len(text)+5999)//6000
     if not 1<=page<=total:fail("进度页数越界")
     print(f"连续接手第 {page}/{total} 页。以下为历史记录，不能代替新授权。")
     print(text[(page-1)*6000:page*6000])
-    decision_report(values)
+    if not coverage and decision is None:decision_report(values)
     print("核实当前任务与已有进展。仅按当前指令行动，未获授权不重启作业、补跑、改道或覆盖已有成果。")
 
 def timeline(refs):
@@ -432,7 +484,7 @@ def diff(before,after):
             print(title,label,json.dumps(sorted(items)[:50],ensure_ascii=False),"共",len(items))
     if m1["documents"].get("01_USER_INTENT.md")!=m2["documents"].get("01_USER_INTENT.md"):
         print("目标文档发生变化，请核对未撤销的约束和新增修订。")
-    if all(m["schema"]==SCHEMA and m["mode"]!="snapshot" for m in (m1,m2)):
+    if all(m["schema"] in V3 and m["mode"]!="snapshot" for m in (m1,m2)):
         decision_report([read_continuity(d1,m1)["decisions"],read_continuity(d2,m2)["decisions"]])
     print("按路径和要求编号比较，不推断是否应放弃旧要求。")
 
@@ -443,6 +495,7 @@ def main():
     n.add_argument("--kind",choices=["research","dev","study"],default="research")
     n.add_argument("--mode",choices=["snapshot","quick","standard","deep"])
     n.add_argument("--base",help="显式输出目录，默认使用项目外的用户级存储")
+    n.add_argument("--repo",action="append",metavar="PATH",help="登记项目内独立 Git 子仓库，相对路径，可重复指定")
     n.add_argument("--takeover",choices=continuity.MODES,default="resume",help="接手方式，与交接深度独立")
     n.add_argument("--previous",help="同一任务已封存外部包的裸编号；其他标签仅作备注")
     n.add_argument("--sources-only",help="已明确限定只读材料时填写原因，跳过线程索引")
@@ -453,6 +506,10 @@ def main():
         s=sub.add_parser(action);s.add_argument("folder")
         if action=="diff":s.add_argument("other")
         if action in ("first","resume"):s.add_argument("--page",type=int,default=1)
+        if action=="resume":
+            view=s.add_mutually_exclusive_group()
+            view.add_argument("--decision",metavar="ID",help="只显示指定决策的完整历史依据与替代路线")
+            view.add_argument("--coverage",action="store_true",help="按编号核对深度交接中的要求、主张和缺口")
         if action=="live":s.add_argument("--paths",nargs="+",required=True)
         if action=="pin":
             s.add_argument("--evidence",nargs="+",required=True)
@@ -473,8 +530,8 @@ def main():
     if a.action=="scope":return scope(m)
     if a.action in ("refresh","pin","live"):return amend(d,m,a)
     if a.action=="first":return first(d,m,a.page)
-    if a.action=="resume":return resume(d,m,a.page)
-    return check(d,m)
+    if a.action=="resume":return resume(d,m,a.page,a.decision,a.coverage)
+    return verify(d,m)[0]
 
 if __name__=="__main__":
     try:sys.exit(main())
