@@ -1,0 +1,4 @@
+interface:
+  display_name: "科研交接棒"
+  short_description: "回查科研对话和实验证据，分层交接并在新对话中独立复核研究方向"
+  default_prompt: "使用 $research-handoff 为当前科研任务做深度交接，核对用户原话和项目证据，生成给新对话的接手提示。"

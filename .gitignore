@@ -1,0 +1,30 @@
+# Local Codex data and generated handoffs
+.codex/
+research-handoff-state/
+handoff/
+handoffs/
+hooks.json
+hooks.json.*
+packet.json
+*.jsonl
+*.sqlite*
+*.db
+*.db-*
+*.bak
+*.log
+*.tmp
+.env
+.env.*
+*.pem
+*.key
+
+# Tooling and local test fixtures
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+tests/relay-test-*/
+tests/tree-test-*/
+tests/tmp*/
+.DS_Store
+Thumbs.db
