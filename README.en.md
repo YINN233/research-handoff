@@ -2,11 +2,27 @@
 
 [简体中文](README.md) · **English**
 
-**Pick up where you left off in a fresh Codex chat.** Bring forward verified progress, experiments in flight, decisions you made, and the next piece of work.
-
-You might change one accuracy threshold and find that a summary quietly dropped the compute budget. A new assistant might repeat a completed baseline or mistake an old suggestion for an approved plan. This skill checks available user messages against project evidence to help preserve the choices that still apply.
+**Research Handoff is a Codex skill that helps you start a fresh chat at the last point you verified.** It saves your research goal, key decisions, evidence sources, and open questions in a local handoff packet.
 
 [Installation](#installation) · [Your first handoff](#your-first-handoff) · [Worked example](#worked-example) · [How it works](#how-it-works) · [Jobs in flight](#jobs-in-flight) · [Automatic checkpoints](#automatic-checkpoints) · [Troubleshooting](#troubleshooting)
+
+## Why I built this skill
+
+A single Codex conversation can span the life of a research project, from choosing a question to designing experiments, tuning models, and writing a paper. After several rounds of context compression, my biggest concern is that the AI might remember the goal but lose the conditions that determine whether a result counts.
+
+Suppose I lower the required accuracy gain from 2 percentage points to 1.5. **The compute budget stays the same.** If the summary keeps only the new threshold, the next analysis might declare success for a model that used twice the compute. The number is right, but the conclusion could be wrong.
+
+I want to start a fresh chat whenever I need one without explaining every tradeoff again. Sometimes I also want a second opinion on the research question itself, with the new assistant examining the original evidence before reading the previous interpretation. **I want to choose when to stay the course and when to reconsider it.**
+
+## How it helps you pick up the work
+
+Before you switch chats, invoke `$research-handoff` to have Codex check the messages still available in the current thread against project files, Git changes, and experiment records. It creates a handoff packet and an opening prompt you can paste into a fresh chat at the same project root. The new chat can then answer three questions.
+
+- **Which decisions still apply?** Identify what you changed, which constraints you kept, and any reasons you gave. Separate approaches you rejected from work you deferred and suggestions you never approved.
+- **What work can you reuse?** Trace results to tables, code revisions, or logs. When a result is missing, check the existing job's status first to avoid duplicate training and extra costs.
+- **What needs checking next?** Locate conflicting evidence, gaps in the conversation, and untested assumptions so you can decide what to investigate. A packet cannot recover messages that are already lost.
+
+The same approach works for development and learning. You can resume debugging with a record of the causes already ruled out, or return to the exact step in a derivation that you found difficult.
 
 ## Choose how to pick up the work
 
