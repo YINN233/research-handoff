@@ -47,7 +47,9 @@ def prompt(label,mode):
         "review":"独立复核「{}」。先用 first 核对目标和原始证据，报告初判后再对照旧判断。只汇报，等我决定。",
         "reassess":"深度重审「{}」。先用 first 独立评估研究问题、方法和证据。仅在允许联网时用公开关键词查新。比较改道成本与可保留成果。只汇报，等我决定。",
     }[mode]
-    return "在同一项目根目录的新对话中复制下句。若已明确下一步，可在本轮附上具体任务和权限范围。\n\n$research-handoff "+task.format(label)+"\n"
+    import host
+    lead="用 research-handoff 技能：" if host.is_agy() else "$research-handoff "
+    return "在同一项目根目录的新对话中复制下句。若已明确下一步，可在本轮附上具体任务和权限范围。\n\n"+lead+task.format(label)+"\n"
 
 def start(kind,mode,created,takeover):
     route={"resume":"连续接手。先用 resume 看 09 和原始要求，核对活动任务与未完成工作。默认保留已确认的路线。",

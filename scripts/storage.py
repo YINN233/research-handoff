@@ -7,6 +7,10 @@ import os
 from pathlib import Path
 import re
 import stat
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import host  # noqa: E402
 
 
 _ID = re.compile(r"[0-9]{8}-[0-9]{6}-(snapshot|quick|standard|deep)-[a-f0-9]{6}")
@@ -79,12 +83,12 @@ def base_for(root: Path, base: str | None = None) -> Path:
     root = root.resolve(strict=True)
     if base is not None:
         return _explicit(root, base, missing_ok=True)
-    home = Path(os.getenv("CODEX_HOME") or Path.home() / ".codex")
+    home = host.home()
     if not home.is_absolute():
-        raise ValueError("CODEX_HOME 必须是绝对路径，请检查设置或明确指定 --base")
+        raise ValueError(f"{host.home_label()} 必须是绝对路径，请检查设置或明确指定 --base")
     target = _directory(home / "research-handoff-packets" / project_id(root), missing_ok=True)
     if target.is_relative_to(_repository(root)):
-        raise ValueError("默认交接目录位于项目或同一仓库内，请指定外部 CODEX_HOME 或明确指定 --base")
+        raise ValueError(f"默认交接目录位于项目或同一仓库内，请指定外部 {host.home_label()} 或明确指定 --base")
     return target
 
 
@@ -168,7 +172,7 @@ def list_packets(root: Path) -> list[dict]:
     try:
         external = base_for(root)
     except OSError:
-        raise ValueError("无法检查外部交接目录，请核实 CODEX_HOME 及目录权限") from None
+        raise ValueError(f"无法检查外部交接目录，请核实 {host.home_label()} 及目录权限") from None
     legacy = _legacy(root)
     result = []
     for directory in (external, legacy):

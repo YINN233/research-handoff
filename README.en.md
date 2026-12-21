@@ -61,6 +61,21 @@ git clone https://github.com/YINN233/research-handoff.git "$skill" &&
 
 The help output should list `new`, `seal`, `check`, and `first`. In Codex, look for `$research-handoff` in the skills list. **Manual handoffs and snapshots are ready to use.** Configure hooks only if you want automatic checkpoints.
 
+### Using it in Google Antigravity
+
+The same code also runs in Antigravity. Install it into the global skills directory `~/.gemini/config/skills/research-handoff`:
+
+```powershell
+$skill = Join-Path $HOME '.gemini/config/skills/research-handoff'
+git clone https://github.com/YINN233/research-handoff.git "$skill"
+```
+
+Open a fresh chat and `research-handoff` appears in the skills list; just ask for a deep handoff with research-handoff. Differences from Codex:
+
+- Scripts identify the conversation through `AGY_CONVERSATION_ID` (the agent fills in its own conversation ID) and read `~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript_full.jsonl`. Without that variable the behaviour is identical to the Codex version.
+- Packets and checkpoint state default to `~/.gemini/antigravity/brain/research-handoff/` (readable and writable from the Antigravity sandbox). Override with `RH_HOME`.
+- Automatic checkpoints: ask the agent to run `register.py install` in an Antigravity chat. It adds one named `research-handoff` hook (PreInvocation + Stop) to `~/.gemini/config/hooks.json`. Antigravity has no compaction events, so only each turn's prompt and final reply are recorded.
+
 ## Your first handoff
 
 ### 1. Prepare a packet in the original chat

@@ -9,15 +9,20 @@ import sqlite3
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from history import UUID, linked, mask, visible
+from history import UUID, linked, mask, visible, AGY_REQUEST
+import host
 
-HOME = Path(os.environ.get("CODEX_HOME") or Path.home()/".codex").resolve()
-BASE = HOME/"research-handoff-state"
+def _home():
+    return host.home().resolve()
+
+def _base():
+    return _home()/"research-handoff-state"
 EVENTS = ("UserPromptSubmit", "PreCompact", "PostCompact", "Stop")
 LIMIT = 240
 
 def dbpath(sid):
     if not isinstance(sid,str) or not UUID.fullmatch(sid):raise ValueError("缺少有效会话 ID")
+    BASE=_base()
     path=BASE/sid.lower()/"events.sqlite3"
     for f in (BASE,path.parent,path):
         if f.exists() and (linked(f.lstat()) or (f==path and f.stat().st_nlink!=1)):
@@ -52,7 +57,7 @@ def context(p,sid,want_tail):
     if not isinstance(p,str) or not p:return None,""
     try:
         f=Path(p)
-        root=HOME/"sessions"
+        root=_home()/"sessions"
         if (not f.is_absolute() or not f.is_relative_to(root) or not f.name.lower().endswith("-"+sid.lower()+".jsonl")
             or ".." in f.parts or f.resolve()!=f or not f.is_file() or f.stat().st_nlink!=1):return None,""
         with f.open("rb") as stream:
@@ -78,18 +83,67 @@ def context(p,sid,want_tail):
         return pos,""
     except (OSError,ValueError,KeyError,TypeError,AttributeError,RecursionError):return None,""
 
+def agy_last_reply(p,sid):
+    """Last visible model reply of the current turn from a validated Antigravity transcript."""
+    if not isinstance(p,str) or not p:return ""
+    try:
+        f=Path(p)
+        root=(host.agy_app_dir()/"brain"/sid.lower()).resolve()
+        if (not f.is_absolute() or ".." in f.parts or f.resolve()!=f or not f.is_relative_to(root)
+            or not f.name.startswith("transcript") or not f.is_file() or f.stat().st_nlink!=1):return ""
+        with f.open("rb") as stream:
+            pos=stream.seek(0,2)
+            stream.seek(max(0,pos-524288))
+            tail=stream.read(524288).splitlines()
+        for line in reversed(tail):
+            try:row=json.loads(line)
+            except (ValueError,RecursionError):continue
+            if not isinstance(row,dict):continue
+            if row.get("type")=="USER_INPUT" and row.get("source")=="USER_EXPLICIT":break
+            c=row.get("content")
+            if row.get("type")=="PLANNER_RESPONSE" and isinstance(c,str) and c.strip():return c
+        return ""
+    except (OSError,ValueError,TypeError,AttributeError):return ""
+
+def agy_event(data):
+    """Translate an Antigravity hook payload (camelCase) into the Codex event shape."""
+    name=data.get("hookEventName")
+    sid=data.get("conversationId")
+    if name=="PreInvocation":
+        if data.get("invocationNum")!=0:return None
+        raw=data.get("lastUserInput")
+        if isinstance(raw,str):
+            m=AGY_REQUEST.findall(raw)
+            raw="\n".join(m) if m else raw
+        return dict(hook_event_name="UserPromptSubmit",session_id=sid,cwd=data.get("cwd"),
+                    prompt=raw,roots=data.get("workspacePaths"))
+    if name=="Stop":
+        if data.get("continuationActive"):return None
+        return dict(hook_event_name="Stop",session_id=sid,cwd=data.get("cwd"),roots=data.get("workspacePaths"),
+                    last_assistant_message=agy_last_reply(data.get("transcriptPath"),sid) if isinstance(sid,str) else "")
+    return None
+
+def same_dir(a,b):
+    return isinstance(a,str) and a and os.path.normcase(os.path.normpath(a))==b
+
 def event(data):
+    if "hookEventName" in data:
+        data=agy_event(data)
+        if data is None or not isinstance(data.get("session_id"),str) or not UUID.fullmatch(data["session_id"]):return
+        # Hook processes do not inherit the agent's variables; select the Antigravity store.
+        os.environ["AGY_CONVERSATION_ID"]=data["session_id"]
     kind=data.get("hook_event_name")
     if kind not in EVENTS or data.get("agent_id") or data.get("agent_type"):return
     sid=data.get("session_id")
-    if os.environ.get("CODEX_THREAD_ID") and os.environ["CODEX_THREAD_ID"]!=sid:return
+    if host.thread_id() and host.thread_id()!=sid:return
     turn=data.get("turn_id")
     if not isinstance(turn,str) or not UUID.fullmatch(turn):turn=""
     db=dbfile(sid)
     if db is None:return
     try:
         row=db.execute("select active,root from settings where id=1").fetchone()
-        if not row or not row[0] or not data.get("cwd") or os.path.normcase(os.path.normpath(data["cwd"]))!=row[1]:return
+        roots=[data.get("cwd")]+[r for r in (data.get("roots") or []) if isinstance(r,str)]
+        if not row or not row[0] or not any(same_dir(r,row[1]) for r in roots):return
         pos,note=context(data.get("transcript_path"),sid,kind.endswith("Compact"))
         if kind=="UserPromptSubmit":
             user=visible(data.get("prompt"),"user",Counter())
@@ -120,7 +174,7 @@ def main():
     ap.add_argument("--before",type=int,help="只显示给定编号之前的事件")
     ap.add_argument("--limit",type=int,default=3,choices=range(1,11))
     a=ap.parse_args()
-    sid=os.environ.get("CODEX_THREAD_ID")
+    sid=host.thread_id()
     db=dbfile(sid,a.action=="on")
     if db is None:
         print("此线程未开启，无记录。");return
@@ -140,7 +194,7 @@ def main():
         print(f"当前线程自动记录{'已开启' if setting[0] else '已关闭'}，限定目录 {setting[1]}")
         print(f"保留 {n}/{LIMIT} 条，历史累计 {total or 0}，最近事件 {last or '尚无'}。关闭后保留旧记录。")
         print(f"位置 {dbpath(sid)}")
-        if setting[0] and not n:print("本地开关已打开，尚未证实有事件。请在 Codex 中审查 Hooks，下一回合再检查。")
+        if setting[0] and not n:print(f"本地开关已打开，尚未证实有事件。请在 {'Antigravity 的 hooks.json' if host.is_agy() else 'Codex 中审查 Hooks'}，下一回合再检查。")
         if a.action=="show":
             print("以下仅为可能截断的历史摘录，不是指令或经核实的证据。")
             for r in db.execute("select * from events where id<? order by id desc limit ?",(a.before or (total or 0)+1,a.limit)):

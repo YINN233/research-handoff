@@ -24,10 +24,52 @@ def cmd(script):
         exe=shlex.quote(exe);target=shlex.quote(str(script))
     return f"{exe} -I -B -S -X utf8 {target} hook"
 
+def agy_main(action):
+    """Antigravity: one named hook in ~/.gemini/config/hooks.json (PreInvocation + Stop)."""
+    sys.path.insert(0,str(Path(__file__).resolve().parent))
+    config=Path(os.environ.get("AGY_CONFIG_DIR") or Path.home()/".gemini"/"config").resolve()
+    target=config/"hooks.json"
+    if target.is_symlink() or target.resolve()!=target:refuse("hooks.json 是链接，未修改")
+    s=config/"skills"/"research-handoff"/"scripts"/"watch.py"
+    if not s.is_file() or s.resolve()!=s or s.parent!=Path(__file__).resolve().parent:
+        refuse("请先安装到 ~/.gemini/config/skills/research-handoff，随后运行已安装的 register.py")
+    exe=str(Path(sys.executable).resolve())
+    # Hooks run with the directory of hooks.json as working directory, via cmd /c on Windows.
+    # A leading quote would be stripped by cmd /c, so neither part may need quoting.
+    if re.search(r"[\s$&|<>^!()%\"'"+chr(96)+r"]",exe):
+        refuse("Python 路径包含空格或特殊字符，请手动登记")
+    command=f"{exe} -I -B -S -X utf8 skills/research-handoff/scripts/watch.py hook"
+    entry={"type":"command","command":command,"timeout":6}
+    spec={"PreInvocation":[entry],"Stop":[entry]}
+    before=target.read_bytes() if target.exists() else None
+    obj=json.loads(before.decode("utf-8-sig")) if before is not None else {}
+    if not isinstance(obj,dict):refuse("hooks.json 格式异常，未修改")
+    present=obj.get("research-handoff")
+    if present is not None and present!=spec:refuse("发现自定义或不同版本的 research-handoff Hook，未改动配置")
+    changed=False
+    if action=="install" and present is None:obj["research-handoff"]=spec;changed=True
+    if action=="remove" and present is not None:obj.pop("research-handoff");changed=True
+    if changed:
+        out=(json.dumps(obj,ensure_ascii=False,indent=2)+"\n").encode("utf-8")
+        if before is not None:
+            backup=target.with_name("hooks.json.before-handoff-"+uuid.uuid4().hex[:10]+".bak")
+            shutil.copy2(target,backup)
+            print("原配置备份",backup)
+        if before!=(target.read_bytes() if target.exists() else None):refuse("配置已变更，停止覆盖。")
+        tmp=target.with_name(".hooks-"+uuid.uuid4().hex+".tmp")
+        with tmp.open("xb") as f:f.write(out)
+        os.replace(tmp,target)
+        print("已登记 PreInvocation 与 Stop 两条规则，新开对话后生效。" if action=="install" else "已解除本工具的事件登记，保留既有记录。")
+    else:print(f"已登记 {2 if present is not None else 0}/2，未修改配置。该数字不代表已经触发。")
+    print(target)
+    print(command)
+
 def main():
     ap=argparse.ArgumentParser()
     ap.add_argument("action",choices=["install","remove","status"])
     a=ap.parse_args()
+    if os.environ.get("AGY_CONVERSATION_ID"):
+        return agy_main(a.action)
     home=Path(os.environ.get("CODEX_HOME") or Path.home()/".codex").resolve()
     target=home/"hooks.json"
     if target.is_symlink() or target.resolve()!=target:refuse("hooks.json 是链接，未修改")

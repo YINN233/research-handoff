@@ -18,6 +18,7 @@ import decisions
 import live
 import storage
 import repositories
+import host
 
 V3 = storage.V3
 SCHEMA, WITH_REPOS = V3
@@ -109,7 +110,7 @@ def create(a):
     base.mkdir(mode=0o700,exist_ok=True,parents=True)
     d=base/(datetime.now().strftime("%Y%m%d-%H%M%S")+"-"+mode+"-"+uuid.uuid4().hex[:6])
     d.mkdir(mode=0o700)
-    sid=os.environ.get("CODEX_THREAD_ID","")
+    sid=host.thread_id()
     m=dict(schema=SCHEMA,kind=a.kind,mode=mode,created=now(),thread=sid if re.fullmatch("[a-fA-F0-9-]{36}",sid) else None,
            previous=a.previous,head=version(),evidence={},sealed=None,live={},
            project_id=storage.project_id(Path.cwd()),takeover=a.takeover,parent=link)
@@ -214,7 +215,7 @@ def amend(d,m,a):
         print(f"已登记 {len(merged)} 个活动路径。仅记录元数据，不控制作业，也不将其作为最终证据。")
         return
     if a.action=="refresh":
-        if not traced(m) or not m.get("thread") or m["thread"]!=os.environ.get("CODEX_THREAD_ID"):
+        if not traced(m) or not m.get("thread") or m["thread"]!=host.thread_id():
             fail("只能在建档的原线程刷新深度交接")
         old=m["history"]
         if old.get("users_digest") and trace.inventory(old["through"]).get("users_digest")!=old["users_digest"]:

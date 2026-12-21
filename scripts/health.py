@@ -8,6 +8,7 @@ import sys
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from watch import dbpath, EVENTS
+import host
 
 def inspect_rows(rows):
     counts=Counter()
@@ -30,7 +31,7 @@ def inspect_rows(rows):
     return counts,sorted(anomalies),partial
 
 def main():
-    p=dbpath(os.environ.get("CODEX_THREAD_ID"))
+    p=dbpath(host.thread_id())
     if not p.is_file():
         print("此线程尚无自动记录库。");return
     db=sqlite3.connect(p.as_uri()+"?mode=ro",uri=True,timeout=1)
@@ -56,7 +57,8 @@ def main():
     print("同回合和触发类型的压缩前后配对",counts["pair"])
     if anomalies:print("未配对的压缩事件编号",anomalies,"可能在保留边界、仍在处理或漏记。")
     if partial:print("无摘录、截短或脱敏的事件编号",partial,"不要据摘录判断完整性。")
-    if not (counts["PreCompact"] or counts["PostCompact"]):print("保留范围未见实际压缩，不推断压缩规则是否生效。")
+    if host.is_agy():print("Antigravity 不提供压缩事件，只记录 UserPromptSubmit（回合开始）和 Stop。")
+    elif not (counts["PreCompact"] or counts["PostCompact"]):print("保留范围未见实际压缩，不推断压缩规则是否生效。")
     print("仅统计现存事件，无法证明其他事件没有漏记。")
 
 if __name__=="__main__":

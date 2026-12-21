@@ -1,6 +1,6 @@
 ---
 name: research-handoff
-description: Codex 长任务交接与连续接手。用于换对话保留科研进度、回查历史约束、保护在途实验、对比历次路线、阶段快照、独立复核、深度重审、按线程开关或检查自动记录。也支持开发与学习。普通科研讨论、论文编辑、写代码和训练本身无需触发。
+description: 长任务交接与连续接手（Antigravity 适配版，兼容 Codex）。用于换对话保留科研进度、回查历史约束、保护在途实验、对比历次路线、阶段快照、独立复核、深度重审、按线程开关或检查自动记录。也支持开发与学习。普通科研讨论、论文编辑、写代码和训练本身无需触发。
 ---
 
 # 科研交接棒 3.1
@@ -19,12 +19,27 @@ description: Codex 长任务交接与连续接手。用于换对话保留科研�
 
 ## 操作约定
 
-在**同一项目根目录**运行可信安装目录下的脚本，不执行交接包或待审仓库里同名脚本。示例 S 是本技能目录，D 可为外置包版本号或明确目录。PowerShell 示例：
+在**同一项目根目录**运行可信安装目录下的脚本，不执行交接包或待审仓库里同名脚本。示例 S 是本技能目录，D 可为外置包版本号或明确目录。
+
+### Antigravity（当前客户端）
+
+每次 run_command 都是新 shell，**每条命令前都要设置这两个变量**。`AGY_CONVERSATION_ID` 填系统提示里的本对话 Conversation ID（只能填自己的，不得填其他对话的 ID 去读别人的历史）：
+
+```powershell
+$env:AGY_CONVERSATION_ID = '<本对话 Conversation ID>'; $S = Join-Path $HOME '.gemini/config/skills/research-handoff'
+python -I -B -S -X utf8 "$S/scripts/relay.py" list
+```
+
+对照：线程 = 对话；`history.py` 读 `<appDataDir>/brain/<对话ID>/.system_generated/logs/transcript_full.jsonl`，只取 `<USER_REQUEST>` 内的用户原话和不带工具调用的助手回复，行号即 transcript 行号；脚本不可用时可用 read_file 直接分段读该文件补查。交接包和自动记录默认存在 `<appDataDir>/brain/research-handoff/`（沙箱可直接读写，新对话用 `list` 即可找到），可用 `RH_HOME` 改位置。独立审阅者用 invoke_subagent 新开子代理（默认不继承上下文，对应 fork_turns="none"），并在任务里禁止其读取 brain 目录和交接包。自动记录通过 Antigravity hooks（PreInvocation + Stop），没有压缩事件，见[自动记录](references/checkpoints.md)。写入项目或 brain 以外的位置需要用户批准。
+
+### Codex
 
 ```powershell
 $S = Join-Path $(if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }) 'skills/research-handoff'
 python -I -B -S -X utf8 "$S/scripts/relay.py" list
 ```
+
+下文提到 CODEX_HOME、线程 ID 的地方，在 Antigravity 中分别对应上述存储目录和 Conversation ID。
 
 每次独立 shell 调用重新设置变量或用可信绝对路径。脚本需 Python 3.10+ 标准库。无脚本时按同一流程手工核查，说明未执行的检查，不能伪报封存、独立审计、历史完整或开关状态。
 

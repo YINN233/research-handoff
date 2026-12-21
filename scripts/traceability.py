@@ -7,11 +7,14 @@ import re
 import subprocess
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import host  # noqa: E402
+
 NAME = "08_TRACE.json"
 
 def inventory(through=None):
     """Ask the current-thread reader for identifiers only. Never import chat text."""
-    if not os.environ.get("CODEX_THREAD_ID"):
+    if not host.thread_id():
         return {"users":[],"gap":"当前环境没有可核对的线程 ID"}
     try:
         r=subprocess.run([sys.executable,"-I","-B","-S","-X","utf8",
@@ -19,7 +22,7 @@ def inventory(through=None):
                           *([] if through is None else ["--through",str(through)])],
                          timeout=90,capture_output=True,check=True)
         data=json.loads(r.stdout)
-        if (data["thread"].lower()!=os.environ["CODEX_THREAD_ID"].lower()
+        if (data["thread"].lower()!=host.thread_id().lower()
             or not all(type(v) is int and 0<v<=data["through"] for v in data["users"])):
             raise ValueError
         counts={k:v for k,v in data["gaps"].items() if type(v) is int and v>0}
@@ -168,7 +171,7 @@ def coverage(data, history, audit, *, detailed=False):
 def unchanged(m):
     snap=m["history"]
     if not snap.get("through"):return
-    need(m.get("thread")==os.environ.get("CODEX_THREAD_ID"),"封存线程与建档不一致，不能核对最后的用户修订")
+    need(m.get("thread")==host.thread_id(),"封存线程与建档不一致，不能核对最后的用户修订")
     fresh=inventory()
     need(fresh.get("through",0)>=snap["through"],"原始记录已缩短或暂时无法复查，请重新核对")
     need(fresh["users"]==snap["users"],"建档后有新增或变动的用户发言。请执行 refresh 后核对新增要求、更新复核结论")

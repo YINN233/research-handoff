@@ -1,4 +1,4 @@
-"""Bounded, read-only access to the current Codex session's visible text.
+"""Bounded, read-only access to the current session's visible text (Codex or Antigravity).
 
 Python 3.10+. No file argument, thread override, cache or network access.
 """
@@ -12,6 +12,9 @@ from pathlib import Path
 import re
 import stat
 import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import host  # noqa: E402
 
 
 class Refused(Exception):
@@ -46,6 +49,8 @@ def linked(info):
 
 
 def locate():
+    if host.is_agy():
+        return locate_agy()
     tid = os.environ.get("CODEX_THREAD_ID", "")
     if not UUID.fullmatch(tid):
         raise Refused("缺少有效的 CODEX_THREAD_ID，无法核验当前线程。")
@@ -81,6 +86,54 @@ def locate():
     if linked(info) or info.st_nlink != 1 or not path.resolve(strict=True).is_relative_to(root):
         raise Refused("会话路径不安全。")
     return tid.lower(), path, info
+
+
+def locate_agy():
+    """The transcript path is derived from the conversation ID; no directory search."""
+    tid = os.environ.get("AGY_CONVERSATION_ID", "")
+    if not UUID.fullmatch(tid):
+        raise Refused("缺少有效的 AGY_CONVERSATION_ID，无法核验当前对话。")
+    app = host.agy_app_dir()
+    if not app.is_absolute():
+        raise Refused("AGY_APP_DIR 必须是绝对路径。")
+    root = app.resolve(strict=True) / "brain" / tid.lower()
+    path = host.agy_transcript(tid)
+    if not path.exists():
+        raise Refused("找不到当前对话的 transcript。")
+    info = path.lstat()
+    if linked(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise Refused("拒绝链接或非普通会话文件。")
+    for folder in (root, root / ".system_generated", path.parent):
+        if linked(folder.lstat()):
+            raise Refused("会话目录经过链接。")
+    if not path.resolve(strict=True).is_relative_to(root):
+        raise Refused("会话路径不安全。")
+    return tid.lower(), path, info
+
+
+AGY_REQUEST = re.compile(r"<USER_REQUEST>\n?(.*?)\n?</USER_REQUEST>", re.S)
+
+
+def agy_row(row):
+    """Map one Antigravity transcript step onto the Codex record shape used by extract().
+
+    Only explicit user requests and the model's visible replies are kept. Thinking,
+    tool calls, tool output and system messages are never surfaced.
+    """
+    kind, source = row.get("type"), row.get("source")
+    content = row.get("content")
+    if kind == "USER_INPUT" and source == "USER_EXPLICIT":
+        if not isinstance(content, str):
+            return "event_msg", {"type": "user_message", "message": None}
+        parts = AGY_REQUEST.findall(content)
+        # Without the request envelope the text is client metadata, not a user request.
+        text = "\n".join(p for p in parts if p.strip()) if parts else None
+        return "event_msg", {"type": "user_message", "message": text}
+    if kind == "PLANNER_RESPONSE" and isinstance(content, str) and content.strip():
+        phase = "commentary" if row.get("tool_calls") else "final_answer"
+        return "response_item", {"type": "message", "role": "assistant", "phase": phase,
+                                 "content": content}
+    return "agy_other", {}
 
 
 def mask(text):
@@ -196,6 +249,7 @@ def extract(kind, data, role, counts, user_parts=None):
 def records(role, counts, *, through=None, on_gap=None, index=False, snapshot=None, target_line=None,
             sanitize=False):
     tid, path, before = locate()
+    agy = host.is_agy()
     if snapshot is not None:
         snapshot["thread"] = tid
 
@@ -213,7 +267,8 @@ def records(role, counts, *, through=None, on_gap=None, index=False, snapshot=No
             raise Refused("文件身份发生变化。")
         remaining = info.st_size
         reader = io.BufferedReader(stream)
-        verified = False
+        # Antigravity has no session_meta row; identity comes from the derived path.
+        verified = agy
         previous = None
         while remaining and (through is None or counts["lines"] < through):
             raw = reader.readline(min(remaining, MAX_ROW + 1))
@@ -223,7 +278,7 @@ def records(role, counts, *, through=None, on_gap=None, index=False, snapshot=No
             counts["lines"] += 1
             if len(raw) > MAX_ROW:
                 # Drain in bounded chunks, but never skip a possible metadata record.
-                if not verified or not NON_META.match(raw[:8192]):
+                if not verified or (not agy and not NON_META.match(raw[:8192])):
                     raise Refused("超大记录无法排除会话元数据，停止读取。")
                 while remaining and not raw.endswith(b"\n"):
                     raw = reader.readline(min(remaining, 65536))
@@ -241,10 +296,16 @@ def records(role, counts, *, through=None, on_gap=None, index=False, snapshot=No
                 continue
             try:
                 row = json.loads(raw.decode("utf-8-sig"))
-                if isinstance(row, dict) and row.get("type") == "session_meta" and not isinstance(row.get("payload"), dict):
-                    raise Refused("会话元数据损坏。")
-                if not isinstance(row, dict) or not isinstance(row.get("payload"), dict):
-                    raise ValueError
+                if agy:
+                    if not isinstance(row, dict):
+                        raise ValueError
+                    kind, data = agy_row(row)
+                else:
+                    if isinstance(row, dict) and row.get("type") == "session_meta" and not isinstance(row.get("payload"), dict):
+                        raise Refused("会话元数据损坏。")
+                    if not isinstance(row, dict) or not isinstance(row.get("payload"), dict):
+                        raise ValueError
+                    kind, data = row.get("type"), row["payload"]
             except (ValueError, RecursionError):
                 if not verified:
                     raise Refused("文件起始元数据无法验证。") from None
@@ -254,8 +315,7 @@ def records(role, counts, *, through=None, on_gap=None, index=False, snapshot=No
                     counts["lines"] -= 1
                 previous = None
                 continue
-            kind, data = row.get("type"), row["payload"]
-            if kind == "session_meta":
+            if kind == "session_meta" and not agy:
                 ids = [data[key] for key in ("id", "session_id") if key in data]
                 if not ids or not all(isinstance(v, str) and v.lower() == tid for v in ids):
                     raise Refused("会话元数据与当前线程不符。")

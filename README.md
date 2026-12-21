@@ -61,6 +61,21 @@ git clone https://github.com/YINN233/research-handoff.git "$skill" &&
 
 看到包含 `new`、`seal`、`check` 和 `first` 的帮助信息，说明本地脚本可以启动。接下来在 Codex 的技能列表里确认能找到 `$research-handoff`。**手动交接和阶段快照都能直接用**，需要自动记录时再配置 Hooks。
 
+### 在 Google Antigravity 中使用
+
+同一份代码也支持 Antigravity。安装到全局技能目录 `~/.gemini/config/skills/research-handoff`：
+
+```powershell
+$skill = Join-Path $HOME '.gemini/config/skills/research-handoff'
+git clone https://github.com/YINN233/research-handoff.git "$skill"
+```
+
+新开对话后技能列表里会出现 `research-handoff`，直接说“用 research-handoff 做深度交接”即可。与 Codex 的差别：
+
+- 脚本通过 `AGY_CONVERSATION_ID`（Agent 自动填入本对话 ID）识别当前对话，并读取 `~/.gemini/antigravity/brain/<对话ID>/.system_generated/logs/transcript_full.jsonl` 回查原话。未设置该变量时行为与 Codex 版完全一致。
+- 交接包与自动记录默认存在 `~/.gemini/antigravity/brain/research-handoff/`（Antigravity 沙箱可直接读写），可用 `RH_HOME` 改位置。
+- 自动记录：在 Antigravity 对话中让 Agent 运行 `register.py install`，会在 `~/.gemini/config/hooks.json` 登记名为 `research-handoff` 的 PreInvocation + Stop Hook。Antigravity 没有压缩事件，只记录每轮的用户问题和最后回复。
+
 ## 第一次交接
 
 ### 1. 在原对话生成交接包
