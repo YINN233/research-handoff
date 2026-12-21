@@ -1,6 +1,7 @@
 # Local Codex data and generated handoffs
 .codex/
 research-handoff-state/
+research-handoff-packets/
 handoff/
 handoffs/
 hooks.json

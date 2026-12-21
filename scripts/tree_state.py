@@ -13,6 +13,7 @@ import stat
 import subprocess
 from threading import Timer
 from time import monotonic
+import unicodedata
 
 
 _FILE = 4 * 1024 * 1024
@@ -29,6 +30,22 @@ _PRIVATE = re.compile(
     r"\.(?:pem|pfx|p12|key|jks|kdbx|gpg|asc|der|crt|cer|ovpn|db|sqlite3?)$|"
     r"密码|凭据|密钥|隐私)"
 )
+_DEVICE = re.compile(r"(?i)(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³]) *(?:\.|$)")
+
+
+def _live_name(name: str) -> str:
+    """Accept literal, portable project filenames, including future outputs."""
+    if (not isinstance(name, str) or not 0 < len(name) <= 1024
+            or any(c in ':*?[]{}<>|"' or unicodedata.category(c)[0] == "C"
+                   or c in "\u2028\u2029" for c in name)):
+        raise ValueError("活跃文件必须是项目内的精确相对路径")
+    parts = name.replace("\\", "/").split("/")
+    if parts[0] == ".":
+        parts.pop(0)
+    if not parts or any(not p or p.endswith((" ", ".")) or _DEVICE.match(p)
+                        or _PRIVATE.search(p) for p in parts):
+        raise ValueError("活跃文件路径无效或涉及敏感目录和文件")
+    return "/".join(parts)
 
 
 def _git_executable() -> str | None:
@@ -109,13 +126,16 @@ def _read(path, root, remaining):
     return mode + hashlib.sha256(data).digest(), len(data), "hashed"
 
 
-def capture(root: Path, exclude: Path | None = None) -> dict:
+def capture(root: Path, exclude: Path | None = None, live_paths=()) -> dict:
     """Snapshot only the selected project, even when it is a Git subdirectory."""
     def result(status, *notes, **values):
         return dict(version=1, status=status, notes=list(notes), **values)
 
     deadline = monotonic() + _SECONDS
     try:
+        if isinstance(live_paths, (str, bytes)):
+            raise ValueError
+        live = {Path(_live_name(name)) for name in live_paths}
         root = root.resolve(strict=True)
         if not root.is_dir():
             raise OSError
@@ -135,6 +155,8 @@ def capture(root: Path, exclude: Path | None = None) -> dict:
                  "排除交接目录、隐藏及常见敏感路径。"]
         if prefix.strip():
             notes.append("位于 Git 子目录，仅覆盖当前目录及下级文件。")
+        if live:
+            notes.append(f"已登记 {len(live)} 个活跃路径，另查元数据，仍核对 Git 暂存区。")
 
         hashes = {k: hashlib.sha256() for k in _CATEGORIES}
         counts = dict(hashed=0, metadata=0, skipped=0, deleted=0)
@@ -155,6 +177,12 @@ def capture(root: Path, exclude: Path | None = None) -> dict:
                 if not rel.parts or rel.anchor or ".." in rel.parts or ":" in str(rel):
                     raise ValueError
                 path = root / rel
+                if rel in live:
+                    # Never open a live file or give it a slot in the byte budget.
+                    # Keep every index entry, including mode changes and conflicts.
+                    if tracked:
+                        hashes["index"].update(hashlib.sha256(raw).digest() + hashlib.sha256(meta).digest())
+                    continue
                 if re.fullmatch(r"\d{8}-\d{6}-(snapshot|quick|standard|deep)-[a-f0-9]{6}", rel.parts[0]):
                     continue
                 if (blocked and path.is_relative_to(blocked)) or any(

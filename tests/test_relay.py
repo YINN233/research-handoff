@@ -65,7 +65,12 @@ class RelayCase(unittest.TestCase):
 
     def new(self, *args, fill=True, pin=True):
         folder = Path(self.cli("new", *args).splitlines()[-1])
-        self.assertTrue(folder.resolve().is_relative_to(self.root))
+        if "--base" in args:
+            self.assertTrue(folder.resolve().is_relative_to(self.root))
+        else:
+            store=Path(self.env["CODEX_HOME"])/"research-handoff-packets"
+            self.assertTrue(folder.resolve().is_relative_to(store))
+            self.assertFalse(folder.resolve().is_relative_to(self.root))
         self.assertTrue((folder / "packet.json").is_file())
         if fill:
             bodies = {
@@ -83,6 +88,11 @@ class RelayCase(unittest.TestCase):
                     body = bodies.get(p.name, f"合成样本记录，证据为 {SCORE}。")
                     p.write_text(f"# {p.stem}\n\n{body}\n",
                                  encoding="utf-8")
+            card = folder / "09_CONTINUITY.json"
+            if card.exists():
+                data=json.loads(card.read_text(encoding="utf-8"))
+                data.update(last_verified="种子 11 的计数已核对",next_step="仅核对分母",limits="只核实，不启动作业")
+                card.write_text(json.dumps(data,ensure_ascii=False),encoding="utf-8")
             if (folder / TRACE).exists():
                 lines = self.read(folder)["history"]["users"]
                 goal = dict(id="U1", lines=lines[:1], state="active",
@@ -125,7 +135,7 @@ class RelayTests(RelayCase):
         self.assertEqual((draft["kind"], draft["mode"]), ("research", "deep"))
         self.assertIsNone(draft["head"])
         self.assertEqual(draft["thread"], THREAD)
-        self.assertEqual(draft["schema"], "research-handoff/2")
+        self.assertEqual(draft["schema"], "research-handoff/3")
         self.assertEqual(draft["history"]["users"], [2])
         self.assertEqual(draft["history"]["through"], 2)
         self.assertIsNone(draft["sealed"])
@@ -134,7 +144,8 @@ class RelayTests(RelayCase):
         m = self.read(folder)
         self.assertTrue(m["sealed"])
         self.assertEqual(m["audit"], "self-only")
-        self.assertEqual(len(m["documents"]), 10)
+        self.assertEqual(len(m["documents"]), 11)
+        self.assertIn("09_CONTINUITY.json",m["documents"])
         self.assertIn(TRACE, m["documents"])
         self.assertEqual(draft["pinned"], m["evidence"])
         for name, digest in m["documents"].items():
@@ -219,7 +230,7 @@ class RelayTests(RelayCase):
             self.assertIn(name, msg)
 
     def test_evidence_boundaries_and_no_partial_seal(self):
-        p = self.new("--mode", "snapshot")
+        p = self.new("--mode", "snapshot", "--base", "handoff")
         m = self.read(p)
         (self.root.parent / "outside.csv").write_bytes(b"unrelated")
         (self.root / ".env").write_bytes(b"synthetic")

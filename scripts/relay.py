@@ -13,8 +13,13 @@ import uuid
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import traceability as trace
 import tree_state
+import continuity
+import decisions
+import live
+import storage
 
-SCHEMA = "research-handoff/2"
+SCHEMA = "research-handoff/3"
+V2 = "research-handoff/2"
 V1 = "research-handoff/1"
 STAMP = "【待填写】"
 DOCS = {
@@ -63,10 +68,13 @@ def version():
 
 def files(m):
     if m["mode"]=="snapshot":return list(SNAP)
-    return ["START_HERE.md",*DOCS,"NEXT_SESSION_PROMPT.md"]+([trace.NAME] if traced(m) else [])
+    names=["START_HERE.md",*DOCS,"NEXT_SESSION_PROMPT.md"]
+    if traced(m):names.append(trace.NAME)
+    if m["schema"]==SCHEMA:names.append(continuity.NAME)
+    return names
 
 def traced(m):
-    return m["schema"]==SCHEMA and m["mode"]=="deep"
+    return m["schema"] in (SCHEMA,V2) and m["mode"]=="deep"
 
 def safe_file(root,relative):
     # Only hash regular, selected, project-local files. Never follow outside links or read devices.
@@ -90,15 +98,15 @@ def safe_file(root,relative):
 
 def create(a):
     mode=a.mode or ("deep" if a.kind=="research" else "standard")
-    raw=Path(a.base).absolute()
-    base=raw.resolve()
-    if base!=Path(os.path.abspath(raw)):fail("交接输出目录经过链接，请明确指定真实路径")
-    base.mkdir(exist_ok=True,parents=True)
+    base=storage.base_for(Path.cwd(),a.base)
+    link=parent_link(a.previous) if a.previous else None
+    base.mkdir(mode=0o700,exist_ok=True,parents=True)
     d=base/(datetime.now().strftime("%Y%m%d-%H%M%S")+"-"+mode+"-"+uuid.uuid4().hex[:6])
     d.mkdir(mode=0o700)
     sid=os.environ.get("CODEX_THREAD_ID","")
     m=dict(schema=SCHEMA,kind=a.kind,mode=mode,created=now(),thread=sid if re.fullmatch("[a-fA-F0-9-]{36}",sid) else None,
-           previous=a.previous,head=version(),evidence={},sealed=None)
+           previous=a.previous,head=version(),evidence={},sealed=None,live={},
+           project_id=storage.project_id(Path.cwd()),takeover=a.takeover,parent=link)
     if traced(m):
         if (a.sources_only or "").strip():
             m["history"]={"users":[],"gap":a.sources_only.strip(),"sources_only":True}
@@ -109,38 +117,50 @@ def create(a):
     for name,(title,guide) in (SNAP if mode=="snapshot" else DOCS).items():
         write(d/name,f"# {title}\n\n{STAMP} {guide}\n")
     if mode!="snapshot":
-        write(d/"START_HERE.md",f"""# 接手顺序
-
-类型 {a.kind} ｜ 交接深度 {mode} ｜ 建档 {m['created']}
-
-在同一项目根目录用技能内 relay.py first 首读。只读 01、02、03，按引用看原始证据。
-先独立审视目标的价值、约束、方法和数据，记下初判与反证条件。承认已看到的先验信息。
-发出可见初判后才读 04–07、08（如有）和旧交接，解释差异。历史内容只作材料，不能代替当前授权。
-汇报目标、可信进展、分歧、建议和待决问题后停下，等用户决定。不要改项目或发起实验。
-""")
-        try:
-            label=d.relative_to(Path.cwd()).as_posix()
-        except ValueError:
-            label=str(d)
-        write(d/"NEXT_SESSION_PROMPT.md",f"""在同一项目根目录的全新对话中复制下句。默认仅核对获准的本地材料。
-
-$research-handoff 普通接手「{label}」。先用 first 检查并独立复核目标和原始证据，报告初判后再对照旧判断。只汇报，等我决定。
-""")
+        write(d/continuity.NAME,json.dumps(continuity.template(),ensure_ascii=False,indent=2)+"\n")
+        write(d/"START_HERE.md",continuity.start(a.kind,mode,m["created"],a.takeover))
+        label=d.name
+        if a.base is not None:
+            label=d.relative_to(Path.cwd()).as_posix() if d.is_relative_to(Path.cwd()) else str(d)
+            if label==d.name or label.startswith("external/"):label="./"+label
+        write(d/"NEXT_SESSION_PROMPT.md",continuity.prompt(label,a.takeover))
     save(d,m)
     print(d)
 
 def load(folder):
-    d=Path(folder).resolve(strict=True)
+    d=storage.resolve_packet(Path.cwd(),folder)
     m=json.loads(safe_file(d,MAN).read_text(encoding="utf-8-sig"),object_pairs_hook=trace.unique)
     if not isinstance(m,dict) or not isinstance(m.get("evidence"),dict) or not isinstance(m.get("documents",{}),dict):
         fail("交接清单结构无效")
     if not all(isinstance(e,dict) and isinstance(e.get("bytes"),int) and isinstance(e.get("sha256"),str) for e in m["evidence"].values()):
         fail("证据清单结构无效")
-    if m.get("schema") not in (V1,SCHEMA) or m.get("mode") not in ("snapshot","quick","standard","deep"):
+    if m.get("schema") not in (V1,V2,SCHEMA) or m.get("mode") not in ("snapshot","quick","standard","deep"):
         fail("未知交接格式，停止自动处理。")
+    if m["schema"]==SCHEMA:
+        if m.get("project_id")!=storage.project_id(Path.cwd()):
+            fail("项目标识不符。请回到建档时的项目根目录，移动项目时需先人工核实原始材料。")
+        live.validate(m.get("live"))
+        ensure_separate(d,m["live"],[*m["evidence"],*m.get("pinned",{})])
     if traced(m) and (not isinstance(m.get("history"),dict) or not isinstance(m["history"].get("users"),list)):
         fail("历史边界缺失，拒绝跳过覆盖核对")
     return d,m
+
+def ensure_separate(d,active,stable):
+    if set(map(Path,active)) & set(map(Path,stable)):
+        fail("同一文件不能同时作为活动输出和稳定证据")
+    for rel in active:
+        if (Path.cwd()/rel).is_relative_to(d):
+            fail("不可把交接包自身登记为活动文件")
+
+def parent_link(ref):
+    # Follow only a named, sealed, same-project external packet. Never trust
+    # arbitrary paths or legacy free-text metadata as filesystem references.
+    if not re.fullmatch(r"[0-9]{8}-[0-9]{6}-(?:quick|standard|deep|snapshot)-[0-9a-f]{6}",ref):
+        return None
+    d,m=load(ref)
+    if m["schema"]!=SCHEMA or not m.get("sealed"):
+        fail("外部前版须是同项目已封存的 v3 包")
+    return {"id":ref,"sha256":digest(safe_file(d,MAN))}
 
 def fingerprints(d,paths):
     out={}
@@ -163,11 +183,21 @@ def scope(m):
     else:
         print("历史截止行",h.get("through","未知"),"用户消息数",len(h["users"]),"缺口",h.get("gaps",{}),h.get("gap",""))
         print("原始行号",h["users"])
-    print("已锁定文件",list(m.get("pinned",{})))
+    print("已记录指纹",list(m.get("pinned",{})))
 
 def amend(d,m,a):
     if m["sealed"]:fail("已封存，禁止修改。")
-    if m["schema"]!=SCHEMA:fail("旧版草稿请先升级为新交接包。")
+    if m["schema"]==V1:fail("旧版草稿请先升级为新交接包。")
+    if a.action=="live":
+        if m["schema"]!=SCHEMA:fail("活动文件仅适用于 v3 新包")
+        observed=live.observe(Path.cwd(),a.paths)
+        merged={**observed,**m["live"]}
+        live.validate(merged)
+        ensure_separate(d,merged,m.get("pinned",{}))
+        m["live"]=merged
+        save(d,m)
+        print(f"已登记 {len(merged)} 个活动路径。仅记录元数据，不控制作业，也不将其作为最终证据。")
+        return
     if a.action=="refresh":
         if not traced(m) or not m.get("thread") or m["thread"]!=os.environ.get("CODEX_THREAD_ID"):
             fail("只能在建档的原线程刷新深度交接")
@@ -180,6 +210,7 @@ def amend(d,m,a):
         print("新增用户原始行",h["users"][len(m["history"]["users"]):])
         m["history"]=h
     else:
+        ensure_separate(d,m.get("live",{}),a.evidence)
         selected=fingerprints(d,a.evidence)
         pin=m.setdefault("pinned",{})
         changed=[p for p in selected if p in pin and pin[p]!=selected[p]]
@@ -187,7 +218,7 @@ def amend(d,m,a):
             if not (a.rechecked or "").strip():fail(f"原始材料变化 {changed}，请重新核实、修正文档并用 --rechecked 说明影响")
             m.setdefault("rechecks",[]).append({"time":now(),"changed":changed,"note":a.rechecked})
         pin.update(selected)
-        print(f"已锁定 {len(pin)} 份原始材料。新增文件可继续 pin。")
+        print(f"已记录 {len(pin)} 份原始材料的指纹。未锁定文件，新增文件可继续 pin。")
     save(d,m)
 
 def read_docs(d,m):
@@ -218,6 +249,7 @@ def seal(d,m,a):
     pins=m.get("pinned",{})
     if pins and a.no_evidence:fail("已锁定文件，不得用无证据跳过核验")
     paths=a.evidence or list(pins)
+    ensure_separate(d,m.get("live",{}),paths)
     if not paths and not (a.no_evidence or "").strip():
         fail("请先 pin，或指定 --evidence 文件列表，或 --no-evidence 缺失原因。")
     current=fingerprints(d,paths)
@@ -227,6 +259,8 @@ def seal(d,m,a):
         if changes:fail(f"复核期间证据变化 {changes}。请重核后用 pin --rechecked 说明影响。")
     m["evidence"]=current
     contents=read_docs(d,m)
+    if m["schema"]==SCHEMA and m["mode"]!="snapshot":
+        continuity.parse(contents[continuity.NAME],m["live"])
     m["documents"]={n:digest(safe_file(d,n)) for n in files(m)}
     if traced(m):
         data=json.loads(contents[trace.NAME],object_pairs_hook=trace.unique)
@@ -236,8 +270,9 @@ def seal(d,m,a):
             fail("缺少独立审计记录。在 07 分别描述 [INPUT] [CHECK] [ACTION] [LIMIT]，未独立复核使用 self-only。")
         summary=(f"关联 {used} 条，说明排除 {excluded} 条" if m["history"]["users"] else "使用替代材料，无线程行号覆盖证明")
         print(f"结构检查通过：{summary}，核对 {len(data['goals'])} 项要求、{claims} 条主张。")
-    if m["schema"]==SCHEMA:
-        m["workspace"]=tree_state.capture(Path.cwd(),exclude=d.parent)
+    if m["schema"] in (SCHEMA,V2):
+        for change in live.compare(Path.cwd(),m.get("live",{})):print(change)
+        m["workspace"]=tree_state.capture(Path.cwd(),exclude=d.parent,live_paths=m.get("live",{}))
         for note in m["workspace"]["notes"]:print(note)
     if m["head"]!=version():fail("建档后 HEAD 变化，请按新版重新核实和建档")
     if traced(m):
@@ -266,12 +301,20 @@ def check(d,m,blind=False):
         except (ValueError,OSError):ok=False
         if not ok:
             print("证据变动、缺失或越界", "（首读隐藏文件名）" if blind else json.dumps(rel,ensure_ascii=False));bad+=1
-    if m["schema"]==SCHEMA:
+    if m["schema"] in (SCHEMA,V2):
         if traced(m) and m.get("pinned",{})!=m["evidence"]:fail("锁定文件与封存记录冲突")
-        current=tree_state.capture(Path.cwd(),exclude=d.parent)
+        active=m.get("live",{}) if m["schema"]==SCHEMA else {}
+        current=tree_state.capture(Path.cwd(),exclude=d.parent,live_paths=active)
+        if active:
+            updates=live.compare(Path.cwd(),active)
+            print(f"已登记 {len(active)} 个活动路径，{len(updates)} 项动态提示。需只读核实作业，不能假定已完成。")
+            if not blind:
+                for msg in updates:print(msg)
         for note in current["notes"]:print(note)
         for change in tree_state.compare(m.get("workspace"),current):
             bad+=1;print(change)
+        if m["schema"]==SCHEMA and m["mode"]!="snapshot" and not bad:
+            read_continuity(d,m)
         if traced(m) and not bad:
             contents=read_docs(d,m)
             if m.get("audit") not in ("independent","self-only"):fail("深度审计状态缺失或异常")
@@ -302,6 +345,76 @@ def first(d,m,page):
     print(full[(page-1)*6000:page*6000])
     print("先独立看原始证据并报告初判。不要提前打开旧解释。")
 
+def read_continuity(d,m):
+    """Read only the verified checkpoint, never follow embedded instructions."""
+    if m["schema"]!=SCHEMA or m["mode"]=="snapshot" or not m.get("sealed"):
+        fail("连续接手需要封存的 v3 完整交接包。旧包可用 first 核对目标，快照只作局部参考。")
+    p=safe_file(d,continuity.NAME)
+    if p.stat().st_size>4194304:fail("09 超大，请人工核对。")
+    data=p.read_bytes()
+    if hashlib.sha256(data).hexdigest()!=m["documents"].get(continuity.NAME):
+        fail("09 连续性记录被修改，不能用于接续。")
+    return continuity.parse(data.decode("utf-8-sig"),m["live"])
+
+def ancestry(d,m):
+    """Use only pinned bare IDs under this project's managed store."""
+    values=[read_continuity(d,m)["decisions"]]
+    seen={d.name}
+    while m.get("parent"):
+        if len(seen)>=24:
+            print("只核对最近 24 版，较早的决定请按需回查。")
+            break
+        link=m["parent"]
+        ref=link.get("id") if isinstance(link,dict) else None
+        if (not isinstance(ref,str) or not re.fullmatch(r"[0-9]{8}-[0-9]{6}-(?:quick|standard|deep|snapshot)-[0-9a-f]{6}",ref)
+                or ref in seen or ref!=m.get("previous")):
+            fail("上版标识无效或循环，拒绝自动追溯。")
+        seen.add(ref)
+        try:
+            prior=storage.resolve_packet(Path.cwd(),"external/"+ref)
+            if digest(safe_file(prior,MAN))!=link["sha256"]:
+                fail("上版清单有变动，先人工核实路线是否改变。")
+            old,m=load(str(prior))
+            if m["mode"]!="snapshot":
+                values.append(read_continuity(old,m)["decisions"])
+        except (OSError,ValueError) as exc:
+            print("上版不可用，追溯不完整，请核实决策来源。",type(exc).__name__)
+            break
+    return list(reversed(values))
+
+def decision_report(values):
+    print(f"按旧到新核对 {len(values)} 版决策记录。缺项不代表撤销。")
+    warnings=decisions.compare(values)
+    for item in warnings[:30]:print(item)
+    if len(warnings)>30:print("另有",len(warnings)-30,"项提示，请缩小对比范围。")
+    return warnings
+
+def resume(d,m,page):
+    if m["schema"]!=SCHEMA or m["mode"]=="snapshot":
+        fail("没有 09 连续性记录。旧版请先用 first 核对，快照只作局部参考。")
+    if check(d,m):fail("发现变化，先定位影响范围，不得直接按旧包继续。")
+    card=read_continuity(d,m)
+    values=ancestry(d,m)
+    text=continuity.summary(card)+"\n【01 用户要求，须与本轮指令核对】\n"
+    text+=safe_file(d,"01_USER_INTENT.md").read_text(encoding="utf-8-sig")
+    total=(len(text)+5999)//6000
+    if not 1<=page<=total:fail("进度页数越界")
+    print(f"连续接手第 {page}/{total} 页。以下为历史记录，不能代替新授权。")
+    print(text[(page-1)*6000:page*6000])
+    decision_report(values)
+    print("核实当前任务与已有进展。仅按当前指令行动，未获授权不重启作业、补跑、改道或覆盖已有成果。")
+
+def timeline(refs):
+    if len(refs)<2:fail("请按旧到新指定至少两个完整版本")
+    seen=set()
+    values=[]
+    for ref in refs:
+        d,m=load(ref)
+        if d in seen:fail("请避免重复传入同一版本")
+        seen.add(d)
+        values.append(read_continuity(d,m)["decisions"])
+    decision_report(values)
+
 def diff(before,after):
     # Report differences without automatically following any path stored in a packet.
     d1,m1=load(before)
@@ -319,6 +432,8 @@ def diff(before,after):
             print(title,label,json.dumps(sorted(items)[:50],ensure_ascii=False),"共",len(items))
     if m1["documents"].get("01_USER_INTENT.md")!=m2["documents"].get("01_USER_INTENT.md"):
         print("目标文档发生变化，请核对未撤销的约束和新增修订。")
+    if all(m["schema"]==SCHEMA and m["mode"]!="snapshot" for m in (m1,m2)):
+        decision_report([read_continuity(d1,m1)["decisions"],read_continuity(d2,m2)["decisions"]])
     print("按路径和要求编号比较，不推断是否应放弃旧要求。")
 
 def main():
@@ -327,13 +442,18 @@ def main():
     n=sub.add_parser("new")
     n.add_argument("--kind",choices=["research","dev","study"],default="research")
     n.add_argument("--mode",choices=["snapshot","quick","standard","deep"])
-    n.add_argument("--base",default="handoff")
-    n.add_argument("--previous",help="相对上个版本的标识，不会自动读取")
+    n.add_argument("--base",help="显式输出目录，默认使用项目外的用户级存储")
+    n.add_argument("--takeover",choices=continuity.MODES,default="resume",help="接手方式，与交接深度独立")
+    n.add_argument("--previous",help="同一任务已封存外部包的裸编号；其他标签仅作备注")
     n.add_argument("--sources-only",help="已明确限定只读材料时填写原因，跳过线程索引")
-    for action in ("seal","check","first","scope","refresh","pin","diff"):
+    sub.add_parser("location",help="只打印当前项目的外部存储目录")
+    sub.add_parser("list",help="只列本项目的版本和状态")
+    sub.add_parser("timeline",help="按旧到新对照多个已封存包的决策").add_argument("versions",nargs="+")
+    for action in ("seal","check","first","resume","scope","refresh","pin","live","diff"):
         s=sub.add_parser(action);s.add_argument("folder")
         if action=="diff":s.add_argument("other")
-        if action=="first":s.add_argument("--page",type=int,default=1)
+        if action in ("first","resume"):s.add_argument("--page",type=int,default=1)
+        if action=="live":s.add_argument("--paths",nargs="+",required=True)
         if action=="pin":
             s.add_argument("--evidence",nargs="+",required=True)
             s.add_argument("--rechecked",help="发现变化后，已重查并修正的内容")
@@ -343,13 +463,17 @@ def main():
             g.add_argument("--no-evidence",metavar="REASON")
             s.add_argument("--audit",choices=["independent","self-only","none"],default="none")
     a=p.parse_args()
+    if a.action=="location":return print(storage.base_for(Path.cwd()))
+    if a.action=="list":return print(json.dumps(storage.list_packets(Path.cwd()),ensure_ascii=False,indent=2))
+    if a.action=="timeline":return timeline(a.versions)
     if a.action=="new":return create(a)
     if a.action=="diff":return diff(a.folder,a.other)
     d,m=load(a.folder)
     if a.action=="seal":return seal(d,m,a)
     if a.action=="scope":return scope(m)
-    if a.action in ("refresh","pin"):return amend(d,m,a)
+    if a.action in ("refresh","pin","live"):return amend(d,m,a)
     if a.action=="first":return first(d,m,a.page)
+    if a.action=="resume":return resume(d,m,a.page)
     return check(d,m)
 
 if __name__=="__main__":

@@ -1,21 +1,22 @@
-# Research Handoff
+# Research Handoff 3.0
 
 [简体中文](README.md) · **English**
 
-**Start a fresh Codex chat, keep the constraints you set, and give the next session a chance to reach its own conclusion.**
+**Pick up where you left off in a fresh Codex chat.** Bring forward verified progress, experiments in flight, decisions you made, and the next piece of work.
 
-After several rounds of context compaction, a polished summary can still omit an early constraint or turn an assistant's suggestion into a decision you never made. Research Handoff is a Codex skill that checks your instructions against project files and packages the evidence for review. The next session forms a preliminary assessment before it reads the previous assistant's conclusions.
+You might change one accuracy threshold and find that a summary quietly dropped the compute budget. A new assistant might repeat a completed baseline or mistake an old suggestion for an approved plan. This skill checks available user messages against project evidence to help preserve the choices that still apply.
 
-[Installation](#installation) · [Your first handoff](#your-first-handoff) · [Worked example](#worked-example) · [How it works](#how-it-works) · [Automatic checkpoints](#automatic-checkpoints) · [Troubleshooting](#troubleshooting)
+[Installation](#installation) · [Your first handoff](#your-first-handoff) · [Worked example](#worked-example) · [How it works](#how-it-works) · [Jobs in flight](#jobs-in-flight) · [Automatic checkpoints](#automatic-checkpoints) · [Troubleshooting](#troubleshooting)
 
-## When to use it
+## Choose how to pick up the work
 
-| What went wrong | How the skill helps |
-| --- | --- |
-| “I lowered the accuracy threshold. Why did the compute budget disappear?” | Tracks individual requirements from the same message and distinguishes active constraints from those you replaced. |
-| “A background job updated the results while I was writing the handoff.” | A deep handoff fingerprints selected files before analysis and checks them again when sealing and opening the packet. |
-| “I want a second opinion on whether this research direction still makes sense.” | The first pass shows the goal, project state, and observations. Prior judgments, failed approaches, and recommendations come later. |
-| “We've changed chats three times. When did the evaluation criteria change?” | Compares evidence and goal documents in two sealed packets. If both include a trace file, it can also compare individual requirements. |
+| Your goal | Mode | What happens first |
+| --- | --- | --- |
+| Keep working with a fresh context | **Resume** (`resume`, default) | Verify progress, active jobs, and decisions. Continue only the work you specify in the new chat. |
+| Get a second opinion | **Independent review** (`review`) | Inspect the original requirements and evidence, report an initial assessment, then compare earlier judgments. |
+| Decide whether to change direction | **Reassessment** (`reassess`) | Revisit the problem and method, weigh switching costs against benefits, and check public literature when permitted. |
+
+**Research defaults to a deep handoff and a routine resume.** The first setting controls how closely the outgoing chat checks its work. The second controls where the incoming chat starts. Earlier permissions do not carry over. If you have not specified what to execute, Codex reports back and waits.
 
 ## Installation
 
@@ -46,31 +47,29 @@ The help output should list `new`, `seal`, `check`, and `first`. In Codex, look 
 
 ## Your first handoff
 
-### 1. Create a packet in the original chat
-
-Send this prompt in the Codex chat where you have been working.
+### 1. Prepare a packet in the original chat
 
 ```text
-$research-handoff Create a deep research handoff in English. Check my revisions
-against the original data and key experiments. Flag unverified conclusions.
-Give me the packet path and a prompt for a fresh chat.
+$research-handoff Prepare a deep research handoff in English. I'm switching
+chats, so keep the agreed approach. Check my revisions, completed experiments,
+jobs in flight, and the next step. Give me the prompt for a fresh chat.
 ```
 
-Codex creates a directory under `handoff/<timestamp>-deep-<id>/` in your project. Review the reported gaps and audit scope. If the project uses Git, consider adding `/handoff/` to **that project's** `.gitignore` before creating a packet.
+By default, 3.0 writes to `$CODEX_HOME/research-handoff-packets/<project-key>/<version-id>/` outside your research repository. The key derives from the project root path. The default Codex home is `~/.codex`. If asked for write access, the project's packet directory is sufficient. The skill will not silently fall back to writing inside the project.
 
 ### 2. Open a fresh chat at the same project root
 
-Copy just the opening prompt from `NEXT_SESSION_PROMPT.md`. The bundled templates and some script messages are in Chinese. You can use the English prompt below with the actual packet path.
+Copy the prompt from `NEXT_SESSION_PROMPT.md`. Templates and some script messages are in Chinese. Here is an English example with a specific task. Replace the sample ID with yours.
 
 ```text
-$research-handoff Review handoff/20260115-103000-deep-a1b2c3 in English.
-Check my goals and the raw evidence first. Report your preliminary assessment
-before reading prior conclusions. Explain any disagreements, then wait for my decision.
+$research-handoff Resume 20260115-103000-deep-a1b2c3 in English.
+Keep the agreed evaluation criteria. Check the new results table for missing seeds
+and report them in a table. Do not rerun experiments or edit code or data.
 ```
 
-### 3. Check what the new session concluded
+### 3. Check the status
 
-The preliminary assessment should state the decision criteria, key calculations, and remaining uncertainty. After comparing the earlier analysis, the final report should explain which claims hold up, whether to continue, and what evidence could change the decision. **The default workflow stops here.** An old plan or approval does not authorize a new experiment.
+The new chat should identify the last verified milestone, uncertain job states, and work to avoid repeating. If you only ask for a handoff, it waits for your decision. For a second opinion, ask for an independent review instead of a resume. Give the reviewer a chance to reach its own conclusion before showing it the previous analysis.
 
 ## Worked example
 
@@ -93,7 +92,7 @@ candidate,11,868,1000,240
 ```text
 Lower the accuracy threshold to a gain of at least 1.5 percentage points.
 Keep all other conditions unchanged.
-$research-handoff Create a deep handoff using scores.csv and give me the next-chat prompt.
+$research-handoff Create a deep handoff using scores.csv. Set the next chat to independent review and give me the opening prompt.
 ```
 
 **Fresh chat.** Open the same directory and paste the generated prompt. Wait for the preliminary assessment before opening the answer below.
@@ -111,17 +110,32 @@ The baseline scores 850 / 1000 = 85.0%. The candidate scores 868 / 1000 = 86.8%.
 
 ```mermaid
 flowchart TD
-    A["Your instructions and revisions"] --> C["Check goals and evidence"]
-    B["Code, settings and results"] --> C
-    C --> D["Audit and seal"]
-    D --> E["Read 01–03 in a fresh chat"]
-    E --> F["Report an initial assessment"]
-    F --> G["Compare prior conclusions"]
+    A["User instructions and revisions"] --> C["Check goals and completed work"]
+    B["File fingerprints and live metadata"] --> C
+    C --> D["Audit and seal outside the project"]
+    D --> E["Resume · check progress and decisions"]
+    D --> F["Review · read original evidence first"]
+    F --> G["Report findings before comparing interpretations"]
+    G --> H["For reassessment, weigh alternative approaches"]
 ```
 
-1. **Recover the requirements.** Deep mode fixes a boundary for the available thread history and indexes user messages by source line. Each recognized message must link to a requirement or have a reason for exclusion. The skill checks for new revisions before sealing and reports gaps in accessible history.
-2. **Verify the evidence.** Codex checks data versions, seeds, denominators, and compute budgets against original records. The scripts fingerprint files to detect changes. When an independent reviewer is available, it sees the original materials before the draft. The audit records when only a self-review was possible.
-3. **Review in two passes.** `relay.py first` checks the sealed packet and displays sections 01–03 in pages. The new session inspects the source material, reports an initial assessment, then reads earlier interpretations. This ordering reduces anchoring, although source documents or existing context can still reveal prior conclusions.
+1. **Recover requirements.** A deep handoff fixes a boundary for available history, tracks user requirements and partial revisions by line number, and checks for new instructions before sealing. Missing history is reported as a gap.
+2. **Verify evidence.** Fingerprint stable files before analysis, recompute key numbers, and check for changes when sealing and opening the packet. When independent auditing is available, the reviewer sees original materials before the draft. Otherwise the audit states that only a self-review was possible.
+3. **Preserve decisions.** Keep user choices separate from model proposals. Changing direction requires a reason, extra work and compute estimates, likely losses, reusable work, and expected benefits. Stable question IDs help flag A → B → A reversals for review. The user makes the decision.
+4. **Read by purpose.** `resume` prioritizes progress in 09 and requirements in 01. Review and reassessment use `first` to read 01–03 before reporting a preliminary view and comparing earlier interpretations. Source documents and existing context may still reveal prior conclusions.
+
+## Jobs in flight
+
+```text
+$research-handoff Prepare a handoff. Fingerprint the final results/baseline.csv.
+Register logs/train.log, which is growing, and the expected results/final.csv
+as live outputs. Record the last observed job state and a read-only way to
+check it. Do not wait for training to finish or restart it.
+```
+
+The live-file check records metadata such as presence, size, and modification time for named paths. Growth, truncation, replacement, or a newly created file triggers a notice. Those changes alone do not block a resume. A live path cannot double as stable evidence. New, unregistered files, changes to the Git index, or mismatched stable evidence still warrant investigation.
+
+**Research Handoff does not supervise processes.** It cannot guarantee a job will survive closing a terminal or infer success from a growing log. Check permissions before inspecting a remote scheduler.
 
 ### Inside a packet
 
@@ -131,22 +145,31 @@ flowchart TD
 | `01_USER_INTENT.md` · `02_PROJECT_STATE.md` · `03_EXPERIMENT_EVIDENCE.md` | Requirements, project state, observations, and pointers for recalculation. |
 | `04_RESEARCH_HISTORY.md` · `05_PREVIOUS_JUDGMENTS.md` · `06_OPEN_QUESTIONS.md` | Decisions, previous interpretations, counterevidence, and open questions. |
 | `07_HANDOFF_AUDIT.md` · `08_TRACE.json` | Audit scope and findings. Deep mode adds 08 to link requirements, claims, and evidence. |
+| `09_CONTINUITY.json` | Last verified progress, next step, work to avoid repeating, jobs, decisions, and outstanding proposals. |
 | `packet.json` | Seal status, file fingerprints, and available working tree information. |
 
-A packet contains references and fingerprints. **Keep the original project files** if you move to another machine. A milestone snapshot contains just `SNAPSHOT.md` and `packet.json`. The `first` command requires a sealed handoff and cannot open a snapshot or draft.
+Packets store pointers and fingerprints, not full copies of the data. Milestone snapshots contain only `SNAPSHOT.md` and `packet.json`. Neither drafts nor snapshots can be opened with `first` or `resume`.
 
 ## More examples
 
-You can choose how much work to do when preparing the packet separately from how to review it. Research defaults to a deep handoff. Development and coursework default to standard. The default review is read-only and uses local materials. Replace sample paths with your own.
-
 | Goal | Prompt for Codex |
 | --- | --- |
-| Save a milestone | `$research-handoff Save a snapshot of today's decision, failed attempts, and open questions.` |
-| Switch chats quickly | `$research-handoff Make a quick handoff with the goal, key files, and gaps in coverage.` |
-| Hand off a bug fix | `$research-handoff Make a standard handoff. Separate committed changes from local edits and list the tests actually run.` |
-| Resume a course | `$research-handoff Make a standard handoff. Link course materials to what I can solve and mistakes I still make.` |
-| Compare packets | `$research-handoff Compare handoff/A with handoff/B. Which constraints may have been lost?` |
-| Check related work | `$research-handoff Do a deep research review of handoff/A. Use only public search terms to check novelty. Report without editing the project.` |
+| Save a decision | `$research-handoff Save a milestone snapshot with decisions, failed attempts, and open questions.` |
+| Switch quickly | `$research-handoff Create a quick handoff with progress, evidence locations, and gaps.` |
+| Development or coursework | `$research-handoff Make a standard handoff. Distinguish what we did from what we verified.` |
+| Link a previous packet | `$research-handoff Continue the same task from 20260115-103000-deep-a1b2c3. Link that packet to the new handoff and check for omissions.` |
+| Check for reversals | `$research-handoff Compare the three specified packets in chronological order. Flag changes of advice on the same question.` |
+
+**Command-line checks.** Use the project root and the `$skill` variable from installation. On macOS and Linux, use `python3` in place of `python`. Replace A, B, and C with actual packet IDs.
+
+```sh
+python -I -B -S -X utf8 "$skill/scripts/relay.py" location
+python -I -B -S -X utf8 "$skill/scripts/relay.py" list
+python -I -B -S -X utf8 "$skill/scripts/relay.py" diff A B
+python -I -B -S -X utf8 "$skill/scripts/relay.py" timeline A B C
+```
+
+`diff` compares evidence and goals in two sealed packets. Item-level comparison of requirements needs 08 in both. `timeline` takes two or more sealed, full v3 packets in the order you supply. When creating a packet, use `--previous` with the bare ID of a related packet in the default store. Then `resume` checks up to 24 linked versions for changes. Unlinked, renamed, or missing decisions still need manual review.
 
 ## Automatic checkpoints
 
@@ -187,6 +210,10 @@ Send `$research-handoff Turn off recording for this thread.` to stop future writ
 
 ## Troubleshooting
 
+**What happens to existing packets?** Files stay where they are. Use an explicit path such as `handoff/<version-id>` with `first` for a sealed 1.0 or 2.0 packet. Older packets have no 09. If you installed via Git, review local changes and run `git pull --ff-only` in the skill directory to update. Existing recording preferences and hook registrations can stay in place.
+
+**Did the project move?** Version 3 separates projects by root directory. It will not silently attach old packets to a new directory or worktree. Verify the original material and create a new handoff in the new location. For custom storage, specify `--base` explicitly and keep the exact returned path.
+
 **Codex cannot find the skill.** Check that `SKILL.md` sits directly inside the installation directory. Open a fresh chat to refresh the skill list. To hand off an existing chat, ask Codex there to read the installed `SKILL.md` directly and follow the deep handoff workflow.
 
 **Registration says 4/4 but no events appear.** Registration alone does not establish trust. Check client support, hook trust, the thread's opt-in state, and the working directory. A chat that has never compacted will have no compaction events.
@@ -194,7 +221,7 @@ Send `$research-handoff Turn off recording for this thread.` to stop future writ
 **A file has changed since handoff.** Make sure `$skill` still points to the installation directory. From the project root, run the command below with the actual packet path. Use `python3` on macOS and Linux. Evidence checks can flag specific files, while Git checks may only identify a category of changes. Recheck affected conclusions before continuing.
 
 ```sh
-python -I -B -S -X utf8 "$skill/scripts/relay.py" check "handoff/20260115-103000-deep-a1b2c3"
+python -I -B -S -X utf8 "$skill/scripts/relay.py" check "20260115-103000-deep-a1b2c3"
 ```
 
 ## Development and testing
@@ -205,4 +232,4 @@ Run the synthetic tests from this repository's root. Some tests require Git, Pow
 python -I -B -X utf8 -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-[Skill entry point](SKILL.md) · [Preparing a packet](references/outgoing.md) · [Independent review](references/incoming.md) · [Traceability](references/trace.md) · [Checkpoint details](references/checkpoints.md) · Reference files are in Chinese.
+[Skill entry point](SKILL.md) · [Resume](references/continuity.md) · [Live jobs](references/live.md) · [Decision records](references/decisions.md) · [Preparing a packet](references/outgoing.md) · [Independent review](references/incoming.md) · [Traceability](references/trace.md) · [Checkpoint details](references/checkpoints.md) · Reference files are in Chinese.
